@@ -1,1 +1,59 @@
-# cbklowendoptimizer
+# CBK Low End Optimizer
+
+A small Windows 11 app (Rust + egui, one 4 MB `.exe`, no install) with an on/off switch for each extra Windows 11 runs that a low-end laptop doesn't need. It was built with the Acer TravelMate P2 16 in mind.
+
+**Every switch can be flipped back.** Before the app changes anything, it saves the original value to `C:\ProgramData\CBKOptimizer\backup.json`. Switching a feature back on restores exactly what Windows had. The one exception is removed Store apps, which you get back from the Microsoft Store.
+
+## What's in it
+
+| Page | What it does |
+|---|---|
+| Health check | Checks your Windows build. 26H2 (build 26300.9818+) saved about 1.3–1.7 GB of RAM at idle in an 8 GB test. Also detects a **single RAM stick** (half-speed memory) and names the exact module to add. |
+| Cool mode | Turbo boost off, separately on battery and when plugged in. This is the biggest heat and fan-noise reduction. |
+| AI & web extras | Widgets, Copilot, Recall, AI Fabric service, Edge startup boost and Edge background running, Bing in Start search |
+| Ads, tips & tracking | Suggestions and ads, optional diagnostic data, DiagTrack, sharing updates with other PCs (Delivery Optimization) |
+| Visual effects | Transparency, animations |
+| Gaming extras | Background game recording |
+| Background services | SysMain, Print Spooler, offline maps, Store apps running in the background |
+| Security trade-offs | Memory Integrity (asks for confirmation; not recommended) |
+| Preinstalled apps | One switch per removable Store app. Only apps actually installed are shown. |
+| Startup apps | Same switch as Task Manager's Startup tab. Marks what to keep (AcerSense, audio, touchpad). |
+| Bloat programs | Finds Acer Jumpstart, Configuration Manager, Norton/McAfee trials and similar, and opens their uninstallers |
+| Never touched | Lists what the app refuses to change, and why |
+
+Badges: **SAFE** means no loss of OS function, and these are what *Turn off all safe extras* applies. **TRADE-OFF** means it costs security, battery or convenience, so you always choose these yourself. **community-tested** means the registry value comes from widely used debloat tools rather than Microsoft documentation.
+
+## What it never touches
+
+Windows Update, BITS, Windows Modules Installer, Defender, Firewall, Microsoft Store, App Installer and framework packages, WebView2, the Windows Search service, Windows Hello/PIN services, Plug and Play and WMI. Turning these off breaks updates, security or Windows itself. A unit test (`never_touches_protected_things`) enforces this list.
+
+## Using it
+
+1. Run `cbk-optimizer.exe` and accept the admin prompt. Windows SmartScreen may warn because the exe isn't code-signed: choose *More info → Run anyway*.
+2. Click **Create restore point**.
+3. Click **Turn off all safe extras**, then choose apps, startup items and Cool mode yourself.
+4. Restart the laptop.
+
+## Building
+
+On Windows with Rust installed:
+
+```
+cargo build --release
+```
+
+The exe ends up in `target\release\cbk-optimizer.exe`. `cargo test` runs the logic tests against an in-memory mock of Windows. On Linux, `cargo run` opens the UI in preview mode with fake data.
+
+Cross-compiling from Linux (needs `mingw-w64` and the `x86_64-pc-windows-gnu` target):
+
+```
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+## Code map
+
+- `src/catalog.rs`: every switch, with its exact registry, service, power or package change
+- `src/engine.rs`: state detection, backup and exact restore, "apply safe" and "undo everything"
+- `src/backend/windows.rs`: the real Windows calls (`winreg`, `powercfg`, PowerShell 5.1); `mock.rs` is the test double
+- `src/startup.rs`, `src/programs.rs`, `src/diag.rs`: startup apps, bloat finder, health check
+- `src/app.rs`: the UI

@@ -1,0 +1,377 @@
+//! Every switch the app offers. Each one maps to documented registry policies, service start
+//! types, power settings or Store packages. Things Windows needs to run (Windows Update, BITS,
+//! Defender, Firewall, Microsoft Store, WebView2, framework packages, Windows Hello services,
+//! Search) are deliberately absent: see `NEVER_TOUCHED`.
+
+use crate::model::*;
+
+const POL_DSH: &str = r"SOFTWARE\Policies\Microsoft\Dsh";
+const POL_AI: &str = r"SOFTWARE\Policies\Microsoft\Windows\WindowsAI";
+const POL_COPILOT: &str = r"SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot";
+const POL_EDGE: &str = r"SOFTWARE\Policies\Microsoft\Edge";
+const POL_DO: &str = r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization";
+const POL_DATA: &str = r"SOFTWARE\Policies\Microsoft\Windows\DataCollection";
+const POL_EXPLORER: &str = r"Software\Policies\Microsoft\Windows\Explorer";
+const POL_APPPRIVACY: &str = r"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy";
+const POL_GAMEDVR: &str = r"SOFTWARE\Policies\Microsoft\Windows\GameDVR";
+const CDM: &str = r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
+const SEARCH: &str = r"Software\Microsoft\Windows\CurrentVersion\Search";
+const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+const VISUALFX: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects";
+const HVCI: &str = r"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity";
+
+/// Policy value: off = `v`, on = delete the policy (Windows default).
+fn pol(hive: Hive, key: &str, name: &str, v: u32) -> Action {
+    Action::Reg { path: RegPath::new(hive, key, name), off: RegValue::Dword(v), on: None }
+}
+
+/// Preference value with an explicit Windows default.
+fn pref(hive: Hive, key: &str, name: &str, off: u32, on: u32) -> Action {
+    Action::Reg { path: RegPath::new(hive, key, name), off: RegValue::Dword(off), on: Some(RegValue::Dword(on)) }
+}
+
+fn appx(id: &'static str, name: &'static str, package: &'static str, description: &'static str) -> Tweak {
+    Tweak {
+        id,
+        name,
+        category: Category::StoreApps,
+        tier: Tier::Safe,
+        description,
+        effect: Effect::Immediate,
+        community: false,
+        actions: vec![Action::Appx { package }],
+    }
+}
+
+pub fn all() -> Vec<Tweak> {
+    use Category::*;
+    use Hive::*;
+    let mut v = vec![
+        // ---------------------------------------------------------------- Cool mode
+        Tweak {
+            id: "turbo_dc",
+            name: "Turbo boost on battery",
+            category: CoolMode,
+            tier: Tier::TradeOff,
+            description: "Off: the CPU stays at its base speed on battery. Much cooler and longer battery life; heavy tasks take longer. Usually the single biggest heat reduction.",
+            effect: Effect::Immediate,
+            community: false,
+            actions: vec![Action::Power { setting: power::PERF_BOOST_MODE, ac: None, dc: Some(0), on_ac: 2, on_dc: 2 }],
+        },
+        Tweak {
+            id: "turbo_ac",
+            name: "Turbo boost when plugged in",
+            category: CoolMode,
+            tier: Tier::TradeOff,
+            description: "Off: the CPU stays at its base speed when charging too. The laptop runs much cooler and quieter; big apps open and export more slowly.",
+            effect: Effect::Immediate,
+            community: false,
+            actions: vec![Action::Power { setting: power::PERF_BOOST_MODE, ac: Some(0), dc: None, on_ac: 2, on_dc: 2 }],
+        },
+        // ---------------------------------------------------------------- AI & web
+        Tweak {
+            id: "widgets",
+            name: "Widgets (news & weather board)",
+            category: AiAndWeb,
+            tier: Tier::Safe,
+            description: "Off: removes the Widgets board and its MSN feed (about 200 MB of RAM when loaded). Policy: Dsh\\AllowNewsAndInterests = 0.",
+            effect: Effect::SignOut,
+            community: false,
+            actions: vec![pol(Hklm, POL_DSH, "AllowNewsAndInterests", 0)],
+        },
+        Tweak {
+            id: "copilot_policy",
+            name: "Copilot (old built-in button)",
+            category: AiAndWeb,
+            tier: Tier::Safe,
+            description: "Off: the legacy 'Turn off Windows Copilot' policy. It does not cover the new Copilot app; remove that under Preinstalled apps.",
+            effect: Effect::SignOut,
+            community: false,
+            actions: vec![pol(Hkcu, POL_COPILOT, "TurnOffWindowsCopilot", 1), pol(Hklm, POL_COPILOT, "TurnOffWindowsCopilot", 1)],
+        },
+        Tweak {
+            id: "recall",
+            name: "Recall & AI data analysis",
+            category: AiAndWeb,
+            tier: Tier::Safe,
+            description: "Off: blocks Recall snapshots. Only does anything on Copilot+ PCs with an NPU; harmless elsewhere.",
+            effect: Effect::Restart,
+            community: false,
+            actions: vec![pol(Hklm, POL_AI, "AllowRecallEnablement", 0), pol(Hklm, POL_AI, "DisableAIDataAnalysis", 1)],
+        },
+        Tweak {
+            id: "ai_fabric",
+            name: "AI Fabric service",
+            category: AiAndWeb,
+            tier: Tier::Safe,
+            description: "Off: stops the WSAIFabricSvc background service from starting automatically (set to Manual). Windows AI features can still start it when needed.",
+            effect: Effect::Restart,
+            community: true,
+            actions: vec![Action::Service { name: "WSAIFabricSvc", off: start::MANUAL, on: start::AUTO }],
+        },
+        Tweak {
+            id: "edge_startup_boost",
+            name: "Edge startup boost",
+            category: AiAndWeb,
+            tier: Tier::Safe,
+            description: "Off: Edge no longer keeps processes running from sign-in so it can open faster. Edge still works; its first launch is a little slower.",
+            effect: Effect::Immediate,
+            community: false,
+            actions: vec![pol(Hklm, POL_EDGE, "StartupBoostEnabled", 0)],
+        },
+        Tweak {
+            id: "edge_background",
+            name: "Edge running after it's closed",
+            category: AiAndWeb,
+            tier: Tier::Safe,
+            description: "Off: Edge and its extensions stop running in the background after you close the last window.",
+            effect: Effect::Immediate,
+            community: false,
+            actions: vec![pol(Hklm, POL_EDGE, "BackgroundModeEnabled", 0)],
+        },
+        Tweak {
+            id: "bing_start",
+            name: "Bing web results in Start search",
+            category: AiAndWeb,
+            tier: Tier::Safe,
+            description: "Off: searching in Start only looks on your PC, not the web. Faster and nothing is sent to Bing.",
+            effect: Effect::SignOut,
+            community: true,
+            actions: vec![
+                pref(Hkcu, SEARCH, "BingSearchEnabled", 0, 1),
+                pol(Hkcu, POL_EXPLORER, "DisableSearchBoxSuggestions", 1),
+            ],
+        },
+        // ---------------------------------------------------------------- Ads & tracking
+        Tweak {
+            id: "suggestions",
+            name: "Tips, suggestions & ads",
+            category: AdsAndTracking,
+            tier: Tier::Safe,
+            description: "Off: no suggested apps silently installed, no Start/Settings/lock screen promotions, no 'tips' pop-ups.",
+            effect: Effect::SignOut,
+            community: true,
+            actions: vec![
+                pref(Hkcu, CDM, "SilentInstalledAppsEnabled", 0, 1),
+                pref(Hkcu, CDM, "SystemPaneSuggestionsEnabled", 0, 1),
+                pref(Hkcu, CDM, "SoftLandingEnabled", 0, 1),
+                pref(Hkcu, CDM, "SubscribedContent-310093Enabled", 0, 1),
+                pref(Hkcu, CDM, "SubscribedContent-338388Enabled", 0, 1),
+                pref(Hkcu, CDM, "SubscribedContent-338389Enabled", 0, 1),
+                pref(Hkcu, CDM, "SubscribedContent-353694Enabled", 0, 1),
+                pref(Hkcu, CDM, "SubscribedContent-353696Enabled", 0, 1),
+            ],
+        },
+        Tweak {
+            id: "telemetry",
+            name: "Optional diagnostic data",
+            category: AdsAndTracking,
+            tier: Tier::Safe,
+            description: "Off: limits diagnostic data to 'Required', the lowest level Windows Home and Pro allow. Updates keep working.",
+            effect: Effect::Restart,
+            community: false,
+            actions: vec![pol(Hklm, POL_DATA, "AllowTelemetry", 1)],
+        },
+        Tweak {
+            id: "diagtrack",
+            name: "Telemetry service (DiagTrack)",
+            category: AdsAndTracking,
+            tier: Tier::Safe,
+            description: "Off: the Connected User Experiences and Telemetry service no longer starts. Windows Update and the Store keep working.",
+            effect: Effect::Restart,
+            community: true,
+            actions: vec![Action::Service { name: "DiagTrack", off: start::DISABLED, on: start::AUTO }],
+        },
+        Tweak {
+            id: "delivery_opt",
+            name: "Sharing updates with other PCs",
+            category: AdsAndTracking,
+            tier: Tier::Safe,
+            description: "Off: updates download only from Microsoft, not from or to other PCs, which saves upload bandwidth and disk activity. (Uses mode 0, never mode 100, which breaks downloads.)",
+            effect: Effect::Immediate,
+            community: false,
+            actions: vec![pol(Hklm, POL_DO, "DODownloadMode", 0)],
+        },
+        // ---------------------------------------------------------------- Looks
+        Tweak {
+            id: "transparency",
+            name: "Transparency effects",
+            category: Looks,
+            tier: Tier::Safe,
+            description: "Off: solid taskbar, Start and window backgrounds instead of see-through blur.",
+            effect: Effect::Immediate,
+            community: true,
+            actions: vec![pref(Hkcu, PERSONALIZE, "EnableTransparency", 0, 1)],
+        },
+        Tweak {
+            id: "animations",
+            name: "Animations & visual effects",
+            category: Looks,
+            tier: Tier::Safe,
+            description: "Off: 'Adjust for best performance': no window minimize/maximize or taskbar animations, no list shadows. Windows looks a bit plainer and feels snappier.",
+            effect: Effect::SignOut,
+            community: true,
+            actions: vec![
+                pref(Hkcu, VISUALFX, "VisualFXSetting", 2, 0),
+                Action::Reg {
+                    path: RegPath::new(Hkcu, r"Control Panel\Desktop\WindowMetrics", "MinAnimate"),
+                    off: RegValue::Sz("0".into()),
+                    on: Some(RegValue::Sz("1".into())),
+                },
+                pref(Hkcu, ADVANCED, "TaskbarAnimations", 0, 1),
+                pref(Hkcu, ADVANCED, "ListviewShadow", 0, 1),
+                pref(Hkcu, ADVANCED, "ListviewAlphaSelect", 0, 1),
+            ],
+        },
+        // ---------------------------------------------------------------- Gaming
+        Tweak {
+            id: "game_dvr",
+            name: "Background game recording",
+            category: Gaming,
+            tier: Tier::Safe,
+            description: "Off: Game Bar no longer records gameplay in the background. Screenshots with Win+Shift+S still work.",
+            effect: Effect::Immediate,
+            community: true,
+            actions: vec![
+                pref(Hkcu, r"System\GameConfigStore", "GameDVR_Enabled", 0, 1),
+                pol(Hklm, POL_GAMEDVR, "AllowGameDVR", 0),
+            ],
+        },
+        // ---------------------------------------------------------------- Services (trade-offs)
+        Tweak {
+            id: "sysmain",
+            name: "SysMain (app preloading)",
+            category: Services,
+            tier: Tier::TradeOff,
+            description: "Off (set to Manual): restarts got about 18% faster in tests, but apps opened up to 2.7x slower. Try it, and switch back if apps feel slower.",
+            effect: Effect::Restart,
+            community: false,
+            actions: vec![Action::Service { name: "SysMain", off: start::MANUAL, on: start::AUTO }],
+        },
+        Tweak {
+            id: "spooler",
+            name: "Print Spooler",
+            category: Services,
+            tier: Tier::TradeOff,
+            description: "Off: only if you never print or use 'Print to PDF'. Printing stops working until you switch it back on.",
+            effect: Effect::Immediate,
+            community: false,
+            actions: vec![Action::Service { name: "Spooler", off: start::DISABLED, on: start::AUTO }],
+        },
+        Tweak {
+            id: "mapsbroker",
+            name: "Offline maps manager",
+            category: Services,
+            tier: Tier::Safe,
+            description: "Off: stops the Downloaded Maps Manager (MapsBroker). Only the Maps app's offline maps use it.",
+            effect: Effect::Restart,
+            community: false,
+            actions: vec![Action::Service { name: "MapsBroker", off: start::DISABLED, on: start::AUTO }],
+        },
+        Tweak {
+            id: "background_apps",
+            name: "Store apps running in the background",
+            category: Services,
+            tier: Tier::TradeOff,
+            description: "Off: no Store app may run in the background. Saves RAM and CPU, but Store apps (Phone Link, Mail, Teams) won't notify or sync until opened.",
+            effect: Effect::SignOut,
+            community: false,
+            actions: vec![pol(Hklm, POL_APPPRIVACY, "LetAppsRunInBackground", 2)],
+        },
+        // ---------------------------------------------------------------- Security trade-offs
+        Tweak {
+            id: "memory_integrity",
+            name: "Memory Integrity (Core isolation)",
+            category: Security,
+            tier: Tier::TradeOff,
+            description: "Off: gives back roughly 5% CPU performance (measured on fast PCs; not measured on budget laptops), but removes protection against malicious drivers. Not recommended for most people.",
+            effect: Effect::Restart,
+            community: false,
+            actions: vec![Action::Reg {
+                path: RegPath::new(Hklm, HVCI, "Enabled"),
+                off: RegValue::Dword(0),
+                on: Some(RegValue::Dword(1)),
+            }],
+        },
+    ];
+
+    // ---------------------------------------------------------------- Store apps
+    v.extend([
+        appx("app_copilot", "Copilot app", "Microsoft.Copilot", "The new Copilot app bundles its own Edge and uses about 0.5-1 GB of RAM. Removing it is the biggest single RAM saving."),
+        appx("app_news", "News", "Microsoft.BingNews", "MSN News app."),
+        appx("app_weather", "Weather", "Microsoft.BingWeather", "MSN Weather app."),
+        appx("app_bingsearch", "Bing Search", "Microsoft.BingSearch", "Bing search app."),
+        appx("app_tips", "Tips", "Microsoft.Getstarted", "The Tips / Get Started app."),
+        appx("app_gethelp", "Get Help", "Microsoft.GetHelp", "Microsoft's support chat app."),
+        appx("app_solitaire", "Solitaire Collection", "Microsoft.MicrosoftSolitaireCollection", "Solitaire with ads."),
+        appx("app_officehub", "Microsoft 365 (Office) hub", "Microsoft.MicrosoftOfficeHub", "Launcher that advertises Microsoft 365. Installed Office apps keep working."),
+        appx("app_outlook", "Outlook (new)", "Microsoft.OutlookForWindows", "Only remove it if you don't read email in it. A web-based app that is heavy on RAM."),
+        appx("app_teams", "Microsoft Teams (personal)", "MSTeams", "Only remove it if you don't use Teams. Starts at sign-in and runs a web engine."),
+        appx("app_teams_old", "Chat (old Teams)", "MicrosoftTeams", "The old Teams Chat app."),
+        appx("app_phonelink", "Phone Link", "Microsoft.YourPhone", "Connects an Android phone or iPhone. Remove it if you don't use it; it runs in the background."),
+        appx("app_clipchamp", "Clipchamp", "Clipchamp.Clipchamp", "Video editor."),
+        appx("app_todo", "Microsoft To Do", "Microsoft.Todos", "Task list app."),
+        appx("app_feedback", "Feedback Hub", "Microsoft.WindowsFeedbackHub", "Sends feedback to Microsoft."),
+        appx("app_maps", "Maps", "Microsoft.WindowsMaps", "Maps app."),
+        appx("app_powerautomate", "Power Automate", "Microsoft.PowerAutomateDesktop", "Desktop automation tool."),
+        appx("app_cortana", "Cortana", "Microsoft.549981C3F5F10", "The retired Cortana app."),
+        appx("app_devhome", "Dev Home", "Microsoft.Windows.DevHome", "Developer dashboard (retired)."),
+        appx("app_family", "Microsoft Family", "MicrosoftCorporationII.MicrosoftFamily", "Family Safety app."),
+        appx("app_movies", "Movies & TV", "Microsoft.ZuneVideo", "Old video store app. Media Player is kept."),
+        appx("app_xbox", "Xbox app", "Microsoft.GamingApp", "Xbox app and Game Pass. Keep it if you play PC Game Pass games."),
+        appx("app_gamebar", "Xbox Game Bar", "Microsoft.XboxGamingOverlay", "The Win+G overlay. Keep it if you record games."),
+    ]);
+    v
+}
+
+/// What the app refuses to touch, and why. Shown in the UI.
+pub const NEVER_TOUCHED: &[(&str, &str)] = &[
+    ("Windows Update, BITS, Windows Modules Installer", "Turning these off stops security updates and can break updating for good."),
+    ("Microsoft Defender & Windows Security", "Your antivirus. Tamper Protection blocks turning it off anyway."),
+    ("Windows Firewall", "Microsoft says to keep it on."),
+    ("Microsoft Store", "Can't be reinstalled without resetting Windows."),
+    ("App Installer, VCLibs, UI.Xaml, .NET & App Runtime packages", "Other apps depend on them."),
+    ("Edge WebView2 Runtime", "Widgets, Teams, Outlook and many other apps need it to run."),
+    ("Windows Search service", "Disabling it breaks searching in Start and File Explorer."),
+    ("Windows Hello / PIN services (NgcSvc, NgcCtnrSvc)", "You would lose PIN and fingerprint sign-in."),
+    ("Plug and Play, WMI, Themes, Start menu services", "Windows becomes unstable or the Start menu breaks."),
+    ("Stripped Windows builds (Tiny11 etc.)", "Updates commonly fail with error 0x800f081f."),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn ids_unique_and_nonempty() {
+        let all = all();
+        let mut seen = HashSet::new();
+        for t in &all {
+            assert!(seen.insert(t.id), "duplicate id {}", t.id);
+            assert!(!t.actions.is_empty(), "{} has no actions", t.id);
+        }
+    }
+
+    #[test]
+    fn never_touches_protected_things() {
+        let banned_services = ["wuauserv", "BITS", "TrustedInstaller", "WinDefend", "MpsSvc", "WSearch", "NgcSvc", "NgcCtnrSvc", "PlugPlay", "Winmgmt", "wscsvc"];
+        let banned_pkgs = ["Microsoft.WindowsStore", "Microsoft.DesktopAppInstaller", "Microsoft.VCLibs", "Microsoft.UI.Xaml", "Microsoft.WindowsAppRuntime", "Microsoft.NET", "Microsoft.SecHealthUI", "WebView2", "MicrosoftWindows.Client.WebExperience"];
+        for t in all() {
+            for a in &t.actions {
+                match a {
+                    Action::Service { name, .. } => assert!(!banned_services.iter().any(|b| b.eq_ignore_ascii_case(name)), "{name}"),
+                    Action::Appx { package } => assert!(!banned_pkgs.iter().any(|b| package.starts_with(b)), "{package}"),
+                    Action::Reg { path, off, .. } => {
+                        // Delivery Optimization mode 100 breaks downloads.
+                        if path.name == "DODownloadMode" {
+                            assert_ne!(*off, RegValue::Dword(100));
+                        }
+                    }
+                    Action::Power { .. } => {}
+                }
+            }
+        }
+    }
+}
