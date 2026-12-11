@@ -334,6 +334,21 @@ mod tests {
     }
 
     #[test]
+    fn danger_switch_restores_original_start_type() {
+        let (mut e, _) = engine();
+        e.backend.set_service_start("SysMain", start::AUTO).unwrap();
+        // Pretend Windows Update exists with delayed-auto-like value 2.
+        let mut m = crate::backend::mock::MockBackend::demo();
+        m.services.insert("wuauserv".into(), 2);
+        m.data_dir = e.backend.data_dir();
+        let mut e = Engine::new(Box::new(m), crate::catalog::all());
+        e.set_feature("x_wuauserv", false).unwrap();
+        assert_eq!(e.backend.service_start("wuauserv"), Some(start::DISABLED));
+        e.set_feature("x_wuauserv", true).unwrap();
+        assert_eq!(e.backend.service_start("wuauserv"), Some(2));
+    }
+
+    #[test]
     fn missing_things_are_not_present() {
         let (mut e, _) = engine();
         let t = e.tweak("app_maps").unwrap().clone(); // not installed in the demo
@@ -352,7 +367,7 @@ mod tests {
         assert!(n > 5);
         for t in e.tweaks.clone() {
             let st = e.state(&t);
-            if t.tier == Tier::TradeOff || t.category == Category::StoreApps {
+            if t.tier != Tier::Safe || t.category == Category::StoreApps {
                 assert_ne!(st, FeatureState::Off, "{} should be untouched", t.id);
             } else if st != FeatureState::NotPresent {
                 assert_eq!(st, FeatureState::Off, "{}", t.id);

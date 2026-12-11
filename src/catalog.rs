@@ -322,21 +322,69 @@ pub fn all() -> Vec<Tweak> {
         appx("app_xbox", "Xbox app", "Microsoft.GamingApp", "Xbox app and Game Pass. Keep it if you play PC Game Pass games."),
         appx("app_gamebar", "Xbox Game Bar", "Microsoft.XboxGamingOverlay", "The Win+G overlay. Keep it if you record games."),
     ]);
+
+    // ---------------------------------------------------------------- Danger zone
+    let danger_svc = |id: &'static str, name: &'static str, service: &'static str, on: u32, description: &'static str| Tweak {
+        id,
+        name,
+        category: Danger,
+        tier: Tier::Danger,
+        description,
+        effect: Effect::Restart,
+        community: false,
+        actions: vec![Action::Service { name: service, off: start::DISABLED, on }],
+    };
+    v.extend([
+        danger_svc("x_wuauserv", "Windows Update", "wuauserv", start::MANUAL, "Stops the Windows Update service. Windows cannot download or install updates, including security fixes, until you turn it back on."),
+        danger_svc("x_bits", "Background Intelligent Transfer (BITS)", "BITS", start::MANUAL, "Stops the service Windows Update and the Microsoft Store use to download files."),
+        danger_svc("x_trustedinstaller", "Windows Modules Installer", "TrustedInstaller", start::MANUAL, "Stops the service that installs updates and Windows features."),
+        danger_svc("x_firewall", "Windows Firewall", "MpsSvc", start::AUTO, "Stops the Windows Firewall. Windows may refuse to change this service; if so, you will see an error and nothing changes."),
+        danger_svc("x_defender", "Microsoft Defender antivirus engine", "WinDefend", start::AUTO, "Stops the built-in antivirus. Tamper Protection will almost certainly block this; turn Tamper Protection off in Windows Security first."),
+        danger_svc("x_search", "Windows Search", "WSearch", start::AUTO, "Stops the indexing service behind Start and File Explorer search."),
+        danger_svc("x_hello_ngc", "Windows Hello PIN (NgcSvc)", "NgcSvc", start::MANUAL, "Stops the service behind PIN, fingerprint and face sign-in."),
+        danger_svc("x_hello_ctn", "Windows Hello container (NgcCtnrSvc)", "NgcCtnrSvc", start::MANUAL, "Stops the Windows Hello key container service."),
+        Tweak {
+            id: "x_store",
+            name: "Microsoft Store (remove)",
+            category: Danger,
+            tier: Tier::Danger,
+            description: "Removes the Microsoft Store for all users. Microsoft says it cannot be reinstalled except by resetting or reinstalling Windows.",
+            effect: Effect::Immediate,
+            community: false,
+            actions: vec![Action::Appx { package: "Microsoft.WindowsStore" }],
+        },
+    ]);
     v
 }
 
-/// What the app refuses to touch, and why. Shown in the UI.
+/// What you give up by turning a TRADE-OFF or DANGEROUS switch off. Empty for safe ones.
+pub fn cost_for(id: &str) -> &'static str {
+    match id {
+        "turbo_dc" => "Big apps open and exports run slower on battery.",
+        "turbo_ac" => "Big apps open and exports run slower, even when plugged in.",
+        "sysmain" => "Apps may open up to 2.7x slower after a restart.",
+        "spooler" => "Printing and Print to PDF stop working.",
+        "background_apps" => "Store apps stop notifying and syncing until you open them.",
+        "memory_integrity" => "Weaker protection against malicious drivers and kernel attacks.",
+        "x_wuauserv" => "No security updates until you turn it back on.",
+        "x_bits" => "Updates and Store downloads can fail.",
+        "x_trustedinstaller" => "Updates and optional features fail to install.",
+        "x_firewall" => "Nothing blocks incoming network connections.",
+        "x_defender" => "No antivirus protection.",
+        "x_search" => "Search in Start and File Explorer stops working.",
+        "x_hello_ngc" | "x_hello_ctn" => "PIN, fingerprint and face sign-in stop working. Make sure you know your password first.",
+        "x_store" => "Cannot be reinstalled without resetting Windows. Apps from the Store can no longer be installed or updated.",
+        _ => "",
+    }
+}
+
+/// What stays locked: switching these off can stop Windows from starting, and a confirmation
+/// screen cannot fix that. Shown under the danger zone.
 pub const NEVER_TOUCHED: &[(&str, &str)] = &[
-    ("Windows Update, BITS, Windows Modules Installer", "Turning these off stops security updates and can break updating for good."),
-    ("Microsoft Defender & Windows Security", "Your antivirus. Tamper Protection blocks turning it off anyway."),
-    ("Windows Firewall", "Microsoft says to keep it on."),
-    ("Microsoft Store", "Can't be reinstalled without resetting Windows."),
-    ("App Installer, VCLibs, UI.Xaml, .NET & App Runtime packages", "Other apps depend on them."),
-    ("Edge WebView2 Runtime", "Widgets, Teams, Outlook and many other apps need it to run."),
-    ("Windows Search service", "Disabling it breaks searching in Start and File Explorer."),
-    ("Windows Hello / PIN services (NgcSvc, NgcCtnrSvc)", "You would lose PIN and fingerprint sign-in."),
-    ("Plug and Play, WMI, Themes, Start menu services", "Windows becomes unstable or the Start menu breaks."),
-    ("Stripped Windows builds (Tiny11 etc.)", "Updates commonly fail with error 0x800f081f."),
+    ("Plug and Play, WMI, Themes, Start menu services", "Windows becomes unstable, or Start stops working. There is no switch for these."),
+    ("App Installer, VCLibs, UI.Xaml, .NET & App Runtime packages", "Other apps depend on them, so there is no switch."),
+    ("Edge WebView2 Runtime", "Widgets, Teams, Outlook and many other apps need it to run. There is no switch."),
+    ("Stripped Windows builds (Tiny11 etc.)", "Not a setting. Updates commonly fail with error 0x800f081f."),
 ];
 
 #[cfg(test)]
@@ -359,6 +407,9 @@ mod tests {
         let banned_services = ["wuauserv", "BITS", "TrustedInstaller", "WinDefend", "MpsSvc", "WSearch", "NgcSvc", "NgcCtnrSvc", "PlugPlay", "Winmgmt", "wscsvc"];
         let banned_pkgs = ["Microsoft.WindowsStore", "Microsoft.DesktopAppInstaller", "Microsoft.VCLibs", "Microsoft.UI.Xaml", "Microsoft.WindowsAppRuntime", "Microsoft.NET", "Microsoft.SecHealthUI", "WebView2", "MicrosoftWindows.Client.WebExperience"];
         for t in all() {
+            if t.tier == Tier::Danger {
+                continue; // the danger zone is allowed, behind a double confirmation
+            }
             for a in &t.actions {
                 match a {
                     Action::Service { name, .. } => assert!(!banned_services.iter().any(|b| b.eq_ignore_ascii_case(name)), "{name}"),
@@ -370,6 +421,31 @@ mod tests {
                         }
                     }
                     Action::Power { .. } => {}
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod danger_tests {
+    use super::*;
+
+    #[test]
+    fn every_risky_switch_states_its_cost() {
+        for t in all() {
+            if t.tier != Tier::Safe {
+                assert!(!cost_for(t.id).is_empty(), "{} needs a cost line", t.id);
+            }
+        }
+    }
+
+    #[test]
+    fn boot_critical_services_have_no_switch() {
+        for t in all() {
+            for a in &t.actions {
+                if let Action::Service { name, .. } = a {
+                    assert!(!["PlugPlay", "Winmgmt", "ProfSvc", "tiledatamodelsvc", "Themes", "LSM"].iter().any(|b| b.eq_ignore_ascii_case(name)), "{name}");
                 }
             }
         }

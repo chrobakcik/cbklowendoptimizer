@@ -23,13 +23,15 @@ A small Windows 11 app (Rust + egui, one 4 MB `.exe`, no install) with an on/off
 | Preinstalled apps | One switch per removable Store app. Only apps actually installed are shown. |
 | Startup apps | Same switch as Task Manager's Startup tab. Marks what to keep (AcerSense, audio, touchpad). |
 | Bloat programs | Finds Acer Jumpstart, Configuration Manager, Norton/McAfee trials and similar, and opens their uninstallers |
-| Never touched | Lists what the app refuses to change, and why |
+| Never touched | Danger zone: the things Windows needs, behind a double confirmation (see below) |
 
-Badges: **SAFE** means no loss of OS function, and these are what *Turn off all safe extras* applies. **TRADE-OFF** means it costs security, battery or convenience, so you always choose these yourself. **community-tested** means the registry value comes from widely used debloat tools rather than Microsoft documentation.
+Badges: **SAFE** means no loss of OS function, and these are what *Turn off all safe extras* applies. **TRADE-OFF** means it costs speed, security, battery or convenience. The card says exactly what you give up, and you always choose these yourself. **DANGEROUS** is the danger zone below. **community-tested** means the registry value comes from widely used debloat tools rather than Microsoft documentation.
 
-## What it never touches
+## The "Never touched" page (danger zone)
 
-Windows Update, BITS, Windows Modules Installer, Defender, Firewall, Microsoft Store, App Installer and framework packages, WebView2, the Windows Search service, Windows Hello/PIN services, Plug and Play and WMI. Turning these off breaks updates, security or Windows itself. A unit test (`never_touches_protected_things`) enforces this list.
+Windows Update, BITS, Windows Modules Installer, Firewall, Defender's engine, Windows Search, Windows Hello/PIN services and the Microsoft Store can be switched off from this page, but each one is marked **DANGEROUS**, states what you give up, and asks **twice** (the second screen needs a tick box before the button unlocks). The one-click "Turn off all safe extras" never touches them. Windows may still refuse some of them (Defender and the Firewall are protected), and then you just see an error. A removed Microsoft Store cannot be reinstalled without resetting Windows.
+
+Still locked, with no switch at all, because a confirmation screen can't undo a Windows that won't start: Plug and Play, WMI, Themes and the Start menu services, the framework packages and the Edge WebView2 Runtime.
 
 ## Using it
 

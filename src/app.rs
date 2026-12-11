@@ -30,12 +30,14 @@ enum Page {
     Cat(Category),
     Startup,
     Programs,
-    Never,
 }
 
 struct Confirm {
-    title: String,
-    text: String,
+    /// One or two screens. Dangerous changes always get two.
+    stages: Vec<(String, String)>,
+    stage: usize,
+    checked: bool,
+    danger: bool,
     job: Job,
 }
 
@@ -56,6 +58,9 @@ pub struct App {
     view: Arc<Mutex<View>>,
     tweaks: Vec<Tweak>,
     page: Page,
+    /// The page whose fade-in animation is running, and when it started.
+    shown_page: Page,
+    fade_start: f64,
     confirm: Option<Confirm>,
 }
 
@@ -63,14 +68,42 @@ pub struct App {
 const GREEN: Color32 = Color32::from_rgb(74, 201, 123);
 const AMBER: Color32 = Color32::from_rgb(240, 180, 60);
 const RED: Color32 = Color32::from_rgb(235, 100, 90);
-const BLUE: Color32 = Color32::from_rgb(110, 165, 255);
-const MUTED: Color32 = Color32::from_rgb(150, 156, 168);
+const BLUE: Color32 = Color32::from_rgb(184, 160, 255); // soft lavender
+const MUTED: Color32 = Color32::from_rgb(176, 166, 200);
+const PURPLE: Color32 = Color32::from_rgb(143, 98, 245);
+const BG_DARK: Color32 = Color32::from_rgb(20, 14, 34);
+const BG_NAV: Color32 = Color32::from_rgb(27, 19, 46);
+const BG_MAIN: Color32 = Color32::from_rgb(33, 23, 55);
+const BG_CARD: Color32 = Color32::from_rgb(46, 33, 74);
+const BG_BTN: Color32 = Color32::from_rgb(66, 48, 104);
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, engine: Engine) -> Self {
+        cc.egui_ctx.set_theme(egui::Theme::Dark);
         let mut style = (*cc.egui_ctx.global_style()).clone();
+        {
+            let v = &mut style.visuals;
+            v.panel_fill = BG_MAIN;
+            v.window_fill = BG_NAV;
+            v.extreme_bg_color = BG_DARK;
+            v.selection.bg_fill = PURPLE;
+            v.hyperlink_color = BLUE;
+            v.window_corner_radius = egui::CornerRadius::same(22);
+            let round = egui::CornerRadius::same(16);
+            for (w, fill) in [
+                (&mut v.widgets.noninteractive, BG_CARD),
+                (&mut v.widgets.inactive, BG_BTN),
+                (&mut v.widgets.hovered, Color32::from_rgb(90, 66, 140)),
+                (&mut v.widgets.active, Color32::from_rgb(112, 80, 182)),
+                (&mut v.widgets.open, BG_BTN),
+            ] {
+                w.corner_radius = round;
+                w.weak_bg_fill = fill;
+                w.bg_fill = fill;
+            }
+        }
         style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        style.spacing.button_padding = egui::vec2(12.0, 6.0);
+        style.spacing.button_padding = egui::vec2(14.0, 7.0);
         for (ts, size) in [
             (egui::TextStyle::Body, 15.0),
             (egui::TextStyle::Button, 15.0),
@@ -82,7 +115,6 @@ impl App {
             }
         }
         cc.egui_ctx.set_global_style(style);
-        cc.egui_ctx.set_theme(egui::Theme::Dark);
 
         let tweaks = engine.tweaks.clone();
         let app = App {
@@ -90,6 +122,8 @@ impl App {
             view: Arc::new(Mutex::new(View::default())),
             tweaks,
             page: Page::Overview,
+            shown_page: Page::Overview,
+            fade_start: -10.0,
             confirm: None,
         };
         // Development aid: open a given page when previewing on Linux.
@@ -100,7 +134,6 @@ impl App {
                 app.page = match p.as_str() {
                     "startup" => Page::Startup,
                     "programs" => Page::Programs,
-                    "never" => Page::Never,
                     "overview" => Page::Overview,
                     other => Category::ALL.iter().copied().find(|c| format!("{c:?}").eq_ignore_ascii_case(other)).map(Page::Cat).unwrap_or(Page::Overview),
                 };
@@ -215,7 +248,20 @@ impl App {
     }
 
     fn ask(&mut self, title: impl Into<String>, text: impl Into<String>, job: Job) {
-        self.confirm = Some(Confirm { title: title.into(), text: text.into(), job });
+        self.confirm = Some(Confirm { stages: vec![(title.into(), text.into())], stage: 0, checked: false, danger: false, job });
+    }
+
+    /// Double confirmation for the danger zone.
+    fn ask_danger(&mut self, name: &str, description: &str, cost: &str, job: Job) {
+        let first = (
+            format!("Turn off {name}?"),
+            format!("{description}\n\nWhat you give up: {cost}"),
+        );
+        let second = (
+            "Are you absolutely sure?".to_string(),
+            format!("Last chance. You are about to turn off {name}.\n\n{cost}\n\nThe app saves the original setting, so you can turn it back on from this page (a removed app can't be restored). Create a restore point first if you haven't."),
+        );
+        self.confirm = Some(Confirm { stages: vec![first, second], stage: 0, checked: false, danger: true, job });
     }
 }
 
@@ -226,10 +272,10 @@ fn switch(ui: &mut egui::Ui, on: bool, enabled: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     if ui.is_rect_visible(rect) {
         let t = ui.ctx().animate_bool_responsive(resp.id, on);
-        let off_col = Color32::from_rgb(70, 74, 84);
-        let mut bg = egui::lerp(egui::Rgba::from(off_col)..=egui::Rgba::from(GREEN), t).into();
+        let off_col = Color32::from_rgb(88, 74, 124);
+        let mut bg = egui::lerp(egui::Rgba::from(off_col)..=egui::Rgba::from(PURPLE), t).into();
         if !enabled {
-            bg = Color32::from_rgb(50, 52, 58);
+            bg = Color32::from_rgb(48, 40, 68);
         }
         let r = rect.height() / 2.0;
         ui.painter().rect_filled(rect, r, bg);
@@ -242,11 +288,41 @@ fn switch(ui: &mut egui::Ui, on: bool, enabled: bool) -> egui::Response {
     resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default })
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Primary,
+    Danger,
+    Plain,
+}
+
+/// A fully rounded button whose colour fades smoothly on hover.
+fn pill_button(ui: &mut egui::Ui, text: &str, look: Look, enabled: bool) -> egui::Response {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE);
+    let size = galley.size() + egui::vec2(32.0, 16.0);
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && enabled, 0.15);
+    let (base, hot) = match look {
+        Look::Primary => (PURPLE, Color32::from_rgb(170, 130, 255)),
+        Look::Danger => (Color32::from_rgb(190, 60, 70), Color32::from_rgb(230, 90, 95)),
+        Look::Plain => (BG_BTN, Color32::from_rgb(96, 72, 150)),
+    };
+    let (fill, text_col) = if enabled {
+        (egui::lerp(egui::Rgba::from(base)..=egui::Rgba::from(hot), t).into(), Color32::WHITE)
+    } else {
+        (Color32::from_rgb(44, 36, 62), Color32::from_rgb(120, 110, 145))
+    };
+    ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, font, text_col);
+    resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default })
+}
+
 fn badge(ui: &mut egui::Ui, text: &str, color: Color32) {
     egui::Frame::new()
         .fill(color.gamma_multiply(0.18))
-        .corner_radius(4.0)
-        .inner_margin(egui::Margin::symmetric(6, 1))
+        .corner_radius(20.0)
+        .inner_margin(egui::Margin::symmetric(9, 2))
         .show(ui, |ui| {
             ui.label(RichText::new(text).small().color(color));
         });
@@ -254,9 +330,9 @@ fn badge(ui: &mut egui::Ui, text: &str, color: Color32) {
 
 fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
-        .fill(Color32::from_rgb(36, 39, 46))
-        .corner_radius(10.0)
-        .inner_margin(egui::Margin::same(14))
+        .fill(BG_CARD)
+        .corner_radius(18.0)
+        .inner_margin(egui::Margin::same(16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
@@ -267,11 +343,21 @@ fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let now = ctx.input(|i| i.time);
+        if self.page != self.shown_page {
+            self.shown_page = self.page;
+            self.fade_start = now;
+        }
+        let fade = (((now - self.fade_start) / 0.25) as f32).clamp(0.0, 1.0);
+        let fade = 1.0 - (1.0 - fade).powi(3); // ease-out
+        if fade < 1.0 {
+            ctx.request_repaint();
+        }
         let busy = self.view.lock().unwrap().busy.clone();
         let mut job: Option<Job> = None;
 
         // ---------------------------------------------------------- top bar
-        egui::Panel::top("top").frame(egui::Frame::new().fill(Color32::from_rgb(24, 26, 31)).inner_margin(egui::Margin::symmetric(16, 12))).show(ui, |ui| {
+        egui::Panel::top("top").frame(egui::Frame::new().fill(BG_DARK).inner_margin(egui::Margin::symmetric(16, 12))).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("CBK Low End Optimizer").heading().strong());
                 ui.label(RichText::new("  A switch for every Windows 11 extra your laptop can live without. Every switch can be flipped back.").color(MUTED));
@@ -280,21 +366,21 @@ impl eframe::App for App {
             {
                 {
                     ui.add_enabled_ui(busy.is_none(), |ui| ui.horizontal(|ui| {
-                        if ui.button("Create restore point").clicked() {
+                        if pill_button(ui, "Create restore point", Look::Plain, true).clicked() {
                             job = Some(Job::RestorePoint);
                         }
                         let has_backup = self.view.lock().unwrap().has_backup;
-                        if ui.add_enabled(has_backup, egui::Button::new("Undo everything")).on_hover_text("Restore every value this app changed").clicked() {
+                        if pill_button(ui, "Undo everything", Look::Plain, has_backup).on_hover_text("Restore every value this app changed").clicked() {
                             self.ask("Undo everything?", "Every Windows setting this app changed goes back to the value it had before. Removed Store apps are not reinstalled automatically.", Job::RestoreAll);
                         }
-                        if ui.add(egui::Button::new(RichText::new("Turn off all safe extras").strong().color(Color32::BLACK)).fill(GREEN)).on_hover_text("Turns off every switch marked SAFE (not trade-offs, not apps)").clicked() {
+                        if pill_button(ui, "Turn off all safe extras", Look::Primary, true).on_hover_text("Turns off every switch marked SAFE (not trade-offs, not apps)").clicked() {
                             self.ask(
                                 "Turn off all safe extras?",
                                 "This turns off every switch marked SAFE: Widgets, Copilot button, Recall, Edge background running, Bing in Start, ads & tips, optional diagnostics, update sharing, transparency, animations and game recording.\n\nTrade-offs, Cool mode and app removal are left for you to choose. Tip: create a restore point first.",
                                 Job::ApplySafe,
                             );
                         }
-                        if ui.button("Rescan").clicked() {
+                        if pill_button(ui, "Rescan", Look::Plain, true).clicked() {
                             job = Some(Job::Rescan);
                         }
                     }));
@@ -303,7 +389,7 @@ impl eframe::App for App {
         });
 
         // ---------------------------------------------------------- status bar
-        egui::Panel::bottom("status").frame(egui::Frame::new().fill(Color32::from_rgb(24, 26, 31)).inner_margin(egui::Margin::symmetric(16, 8))).show(ui, |ui| {
+        egui::Panel::bottom("status").frame(egui::Frame::new().fill(BG_DARK).inner_margin(egui::Margin::symmetric(16, 8))).show(ui, |ui| {
             let v = self.view.lock().unwrap();
             ui.horizontal(|ui| {
                 if let Some(b) = &v.busy {
@@ -323,13 +409,16 @@ impl eframe::App for App {
         });
 
         // ---------------------------------------------------------- navigation
-        egui::Panel::left("nav").resizable(false).exact_size(220.0).frame(egui::Frame::new().fill(Color32::from_rgb(28, 30, 36)).inner_margin(egui::Margin::same(10))).show(ui, |ui| {
+        egui::Panel::left("nav").resizable(false).exact_size(220.0).frame(egui::Frame::new().fill(BG_NAV).inner_margin(egui::Margin::same(10))).show(ui, |ui| {
             let v = self.view.lock().unwrap();
             let mut nav = |ui: &mut egui::Ui, page: Page, label: &str, count: String| {
                 let sel = self.page == page;
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
-                let bg = if sel { Color32::from_rgb(52, 84, 130) } else if resp.hovered() { Color32::from_rgb(40, 43, 51) } else { Color32::TRANSPARENT };
-                ui.painter().rect_filled(rect, 6.0, bg);
+                let hov = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.15);
+                let sel_t = ui.ctx().animate_bool_with_time(resp.id.with("sel"), sel, 0.2);
+                let hover_col = Color32::from_rgb(52, 38, 84).gamma_multiply(hov);
+                ui.painter().rect_filled(rect, 16.0, hover_col);
+                ui.painter().rect_filled(rect, 16.0, PURPLE.gamma_multiply(sel_t));
                 let font = egui::TextStyle::Body.resolve(ui.style());
                 let col = if sel { Color32::WHITE } else { Color32::from_rgb(210, 214, 222) };
                 ui.painter().text(rect.left_center() + egui::vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, label, font.clone(), col);
@@ -342,7 +431,7 @@ impl eframe::App for App {
             ui.separator();
             for c in Category::ALL {
                 let items: Vec<&Tweak> = self.tweaks.iter().filter(|t| t.category == c && v.states.get(t.id).is_some_and(|s| *s != FeatureState::NotPresent)).collect();
-                if v.ready && items.is_empty() {
+                if v.ready && items.is_empty() && c != Category::Danger {
                     continue;
                 }
                 let off = items.iter().filter(|t| v.states.get(t.id) == Some(&FeatureState::Off)).count();
@@ -351,15 +440,16 @@ impl eframe::App for App {
             ui.separator();
             nav(ui, Page::Startup, "Startup apps", format!("{} on", v.startup.iter().filter(|e| e.enabled).count()));
             nav(ui, Page::Programs, "Bloat programs", format!("{}", v.programs.len()));
-            nav(ui, Page::Never, "Never touched", String::new());
-            ui.add_space(8.0);
+                        ui.add_space(8.0);
             ui.label(RichText::new("2/7 = 2 of 7 features turned off").small().color(MUTED));
         });
 
         // ---------------------------------------------------------- content
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(30, 32, 38)).inner_margin(egui::Margin::same(18))).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG_MAIN).inner_margin(egui::Margin::same(18))).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_max_width(860.0);
+                ui.set_opacity(fade);
+                ui.add_space((1.0 - fade) * 14.0);
                 let v = self.view.lock().unwrap();
                 if !v.ready {
                     ui.horizontal(|ui| {
@@ -392,16 +482,28 @@ impl eframe::App for App {
                             }
                             if let Some((enable, needs_confirm)) = tweak_card(ui, &t, st, enabled) {
                                 let j = Job::Feature { id: t.id, enable };
-                                if needs_confirm {
+                                if t.tier == Tier::Danger && !enable {
+                                    self.ask_danger(t.name, t.description, crate::catalog::cost_for(t.id), j);
+                                } else if needs_confirm {
                                     let text = if t.category == Category::StoreApps {
                                         format!("{}\n\nThe app is removed for all users. To get it back, reinstall it from the Microsoft Store.", t.description)
                                     } else {
-                                        format!("{}\n\nYou can switch it back on at any time.", t.description)
+                                        format!("{}\n\nWhat you give up: {}\n\nYou can switch it back on at any time.", t.description, crate::catalog::cost_for(t.id))
                                     };
                                     self.ask(format!("Turn off {}?", t.name), text, j);
                                 } else {
                                     job = Some(j);
                                 }
+                            }
+                        }
+                        if c == Category::Danger {
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("Still locked: no switch").strong());
+                            for (what, why) in crate::catalog::NEVER_TOUCHED {
+                                card(ui, |ui| {
+                                    ui.label(RichText::new(*what).strong());
+                                    ui.label(RichText::new(*why).color(MUTED));
+                                });
                             }
                         }
                     }
@@ -453,22 +555,11 @@ impl eframe::App for App {
                                         ui.label(RichText::new(p.why).color(MUTED));
                                     });
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.add_enabled(enabled, egui::Button::new("Uninstall…")).clicked() {
+                                        if pill_button(ui, "Uninstall…", Look::Plain, enabled).clicked() {
                                             job = Some(Job::Uninstall { name: p.name.clone(), command: p.uninstall.clone() });
                                         }
                                     });
                                 });
-                            });
-                        }
-                    }
-                    Page::Never => {
-                        ui.label(RichText::new("Never touched").heading().strong());
-                        ui.label(RichText::new("Windows needs these to stay secure and updatable, so this app has no switch for them, on purpose.").color(MUTED));
-                        ui.add_space(6.0);
-                        for (what, why) in crate::catalog::NEVER_TOUCHED {
-                            card(ui, |ui| {
-                                ui.label(RichText::new(what.to_string()).strong());
-                                ui.label(RichText::new(*why).color(MUTED));
                             });
                         }
                     }
@@ -477,30 +568,49 @@ impl eframe::App for App {
         });
 
         // ---------------------------------------------------------- confirm dialog
-        if let Some(c) = &self.confirm {
-            let mut close = false;
-            let mut go = false;
+        let mut accepted = false;
+        let mut cancelled = false;
+        if let Some(c) = self.confirm.as_mut() {
+            let last = c.stage + 1 == c.stages.len();
+            let (title, text) = c.stages[c.stage].clone();
+            let mut next = false;
             egui::Modal::new(egui::Id::unique("confirm")).show(&ctx, |ui| {
-                ui.set_max_width(440.0);
-                ui.label(RichText::new(&c.title).heading().strong());
+                ui.set_max_width(460.0);
+                let title_text = RichText::new(&title).heading().strong();
+                ui.label(if c.danger { title_text.color(RED) } else { title_text });
                 ui.add_space(4.0);
-                ui.label(&c.text);
+                ui.label(&text);
+                if c.danger && last {
+                    ui.add_space(6.0);
+                    ui.checkbox(&mut c.checked, "I understand the risk and want to do this");
+                }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(RichText::new("Yes, do it").strong().color(Color32::BLACK)).fill(GREEN)).clicked() {
-                        go = true;
+                    let (label, look, ok) = if !last {
+                        ("Continue", if c.danger { Look::Danger } else { Look::Primary }, true)
+                    } else if c.danger {
+                        ("Yes, turn it off", Look::Danger, c.checked)
+                    } else {
+                        ("Yes, do it", Look::Primary, true)
+                    };
+                    if pill_button(ui, label, look, ok).clicked() {
+                        if last { accepted = true } else { next = true }
                     }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
+                    if pill_button(ui, "Cancel", Look::Plain, true).clicked() {
+                        cancelled = true;
                     }
                 });
             });
-            if go {
-                job = Some(c.job.clone());
-                self.confirm = None;
-            } else if close {
-                self.confirm = None;
+            if next {
+                c.stage += 1;
             }
+        }
+        if accepted {
+            if let Some(c) = self.confirm.take() {
+                job = Some(c.job);
+            }
+        } else if cancelled {
+            self.confirm = None;
         }
 
         if let Some(j) = job {
@@ -529,6 +639,7 @@ fn tweak_card(ui: &mut egui::Ui, t: &Tweak, st: FeatureState, enabled: bool) -> 
                     match t.tier {
                         Tier::Safe => badge(ui, "SAFE", GREEN),
                         Tier::TradeOff => badge(ui, "TRADE-OFF", AMBER),
+                        Tier::Danger => badge(ui, "DANGEROUS", RED),
                     }
                     if t.community {
                         badge(ui, "community-tested", MUTED);
@@ -538,6 +649,11 @@ fn tweak_card(ui: &mut egui::Ui, t: &Tweak, st: FeatureState, enabled: bool) -> 
                     }
                 });
                 ui.label(RichText::new(t.description).color(MUTED));
+                let cost = crate::catalog::cost_for(t.id);
+                if !cost.is_empty() {
+                    let col = if t.tier == Tier::Danger { RED } else { AMBER };
+                    ui.label(RichText::new(format!("What you give up: {cost}")).color(col).strong());
+                }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let on = st != FeatureState::Off;
@@ -550,7 +666,7 @@ fn tweak_card(ui: &mut egui::Ui, t: &Tweak, st: FeatureState, enabled: bool) -> 
                 if switch(ui, on, enabled).clicked() {
                     // Mixed counts as on: clicking turns it fully off.
                     let enable = !on;
-                    let needs_confirm = !enable && (t.tier == Tier::TradeOff || t.category == Category::StoreApps);
+                    let needs_confirm = !enable && (t.tier != Tier::Safe || t.category == Category::StoreApps);
                     clicked = Some((enable, needs_confirm));
                 }
                 ui.label(label);
@@ -586,7 +702,7 @@ fn page_overview(ui: &mut egui::Ui, v: &View, job: &mut Option<Job>) {
                     });
                     ui.label(RichText::new(&f.detail).color(MUTED));
                     if let Some((label, uri)) = f.action {
-                        if ui.button(label).clicked() {
+                        if pill_button(ui, label, Look::Plain, true).clicked() {
                             *job = Some(Job::Open(uri));
                         }
                     }

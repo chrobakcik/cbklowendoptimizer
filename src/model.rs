@@ -89,6 +89,8 @@ pub enum Tier {
     Safe,
     /// Saves resources but costs security, battery or convenience. Never applied in bulk.
     TradeOff,
+    /// Windows needs this to stay secure or updatable. Always needs a double confirmation.
+    Danger,
 }
 
 /// What it takes for a change to take effect.
@@ -119,10 +121,11 @@ pub enum Category {
     Services,
     Security,
     StoreApps,
+    Danger,
 }
 
 impl Category {
-    pub const ALL: [Category; 8] = [
+    pub const ALL: [Category; 9] = [
         Category::CoolMode,
         Category::AiAndWeb,
         Category::AdsAndTracking,
@@ -131,6 +134,7 @@ impl Category {
         Category::Services,
         Category::Security,
         Category::StoreApps,
+        Category::Danger,
     ];
     pub fn title(self) -> &'static str {
         match self {
@@ -142,6 +146,7 @@ impl Category {
             Category::Services => "Background services",
             Category::Security => "Security trade-offs",
             Category::StoreApps => "Preinstalled apps",
+            Category::Danger => "Never touched",
         }
     }
     pub fn blurb(self) -> &'static str {
@@ -154,6 +159,7 @@ impl Category {
             Category::Services => "Background services that are useful to some people. Read each one before turning it off.",
             Category::Security => "These give a little speed back but weaken protection. Leave them on unless you know you need the speed.",
             Category::StoreApps => "Preinstalled Microsoft Store apps. Removing one is safe, but to get it back you reinstall it from the Microsoft Store.",
+            Category::Danger => "Windows needs these to stay secure, updatable and usable, so they are off-limits to the one-click buttons. You can still change them here, but every switch asks you twice, and most can leave your PC unprotected or broken. Leave them alone unless you know exactly why.",
         }
     }
 }

@@ -28,11 +28,11 @@ impl MockBackend {
     /// A plausible stock Windows 11 laptop, for UI previews.
     pub fn demo() -> Self {
         let mut m = Self::new(std::env::temp_dir().join("cbk-optimizer-demo"));
-        for s in ["SysMain", "DiagTrack", "Spooler", "MapsBroker", "WSAIFabricSvc"] {
+        for s in ["SysMain", "DiagTrack", "Spooler", "MapsBroker", "WSAIFabricSvc", "wuauserv", "BITS", "TrustedInstaller", "MpsSvc", "WinDefend", "WSearch", "NgcSvc", "NgcCtnrSvc"] {
             m.services.insert(s.into(), start::AUTO);
         }
         for p in [
-            "Microsoft.Copilot", "Microsoft.BingNews", "Microsoft.BingWeather", "Microsoft.Getstarted",
+            "Microsoft.Copilot", "Microsoft.WindowsStore", "Microsoft.BingNews", "Microsoft.BingWeather", "Microsoft.Getstarted",
             "Microsoft.GetHelp", "Microsoft.MicrosoftSolitaireCollection", "Microsoft.OutlookForWindows",
             "MSTeams", "Microsoft.YourPhone", "Clipchamp.Clipchamp", "Microsoft.Todos",
             "Microsoft.WindowsFeedbackHub", "Microsoft.GamingApp", "Microsoft.XboxGamingOverlay",
