@@ -1,5 +1,9 @@
 # CBK Low End Optimizer
 
+[![Download for Windows 11](https://img.shields.io/badge/Download-cbk--optimizer.exe-2ea44f?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/chrobakcik/cbklowendoptimizer/raw/main/bin/cbk-optimizer.exe)
+
+Windows 11 (64-bit), 4 MB, no install. Right-click the file and choose *Run as administrator*. Windows SmartScreen may warn because the exe isn't code-signed: choose *More info*, then *Run anyway*. Not yet tested on real hardware, so create a restore point first (the app has a button for it).
+
 A small Windows 11 app (Rust + egui, one 4 MB `.exe`, no install) with an on/off switch for each extra Windows 11 runs that a low-end laptop doesn't need. It was built with the Acer TravelMate P2 16 in mind.
 
 **Every switch can be flipped back.** Before the app changes anything, it saves the original value to `C:\ProgramData\CBKOptimizer\backup.json`. Switching a feature back on restores exactly what Windows had. The one exception is removed Store apps, which you get back from the Microsoft Store.
