@@ -26,6 +26,8 @@ pub enum RegValue {
     Dword(u32),
     Sz(String),
     Binary(Vec<u8>),
+    /// REG_MULTI_SZ (a list of strings), e.g. the pagefile list.
+    MultiSz(Vec<String>),
 }
 
 /// Where a registry value lives.
@@ -58,6 +60,10 @@ pub mod power {
     pub const SUB_PROCESSOR: &str = "54533251-82be-4824-96c1-47b60b740d00";
     /// Processor performance boost mode (Turbo Boost / Precision Boost). 0 = disabled.
     pub const PERF_BOOST_MODE: &str = "be337238-0d82-4146-a960-4f3749d470c7";
+    /// Minimum processor state, in percent.
+    pub const PROC_MIN_STATE: &str = "893dee8e-2bef-41e0-89c6-b55d0929964c";
+    /// Energy performance preference (0 = favor speed, 100 = favor saving power).
+    pub const PERF_EPP: &str = "36687f9e-e3a5-4dbf-b1dc-15eb381c6863";
 }
 
 /// One low-level change that makes up a tweak.
@@ -80,6 +86,17 @@ pub enum Action {
         on_ac: u32,
         on_dc: u32,
     },
+    /// Windows memory compression. Off = disabled. Restored from the backup.
+    MemCompression,
+    /// Like `Reg`, but for every subkey of `parent` (for example every network card).
+    RegEach { hive: Hive, parent: &'static str, name: &'static str, off: RegValue, on: Option<RegValue> },
+    /// A boot-menu (BCD) flag. Off = the flag is set to "yes"; on = the flag is removed.
+    Bcd { element: &'static str },
+    /// A scheduled task that empties Windows' standby memory every 5 minutes. Off = task installed.
+    StandbyTask,
+    /// Folders the user picked are skipped by Defender scanning. Off = the folders are excluded.
+    /// The folder list lives in the backup file and is edited on the Security page.
+    DefenderExclusions,
 }
 
 /// How safe a switch is.
@@ -120,12 +137,15 @@ pub enum Category {
     Gaming,
     Services,
     Security,
+    Boot,
+    Memory,
+    Storage,
     StoreApps,
     Danger,
 }
 
 impl Category {
-    pub const ALL: [Category; 9] = [
+    pub const ALL: [Category; 12] = [
         Category::CoolMode,
         Category::AiAndWeb,
         Category::AdsAndTracking,
@@ -133,6 +153,9 @@ impl Category {
         Category::Gaming,
         Category::Services,
         Category::Security,
+        Category::Boot,
+        Category::Memory,
+        Category::Storage,
         Category::StoreApps,
         Category::Danger,
     ];
@@ -145,6 +168,9 @@ impl Category {
             Category::Gaming => "Gaming extras",
             Category::Services => "Background services",
             Category::Security => "Security trade-offs",
+            Category::Boot => "Startup & boot",
+            Category::Memory => "Memory (RAM)",
+            Category::Storage => "Disk (NTFS)",
             Category::StoreApps => "Preinstalled apps",
             Category::Danger => "Never touched",
         }
@@ -157,6 +183,9 @@ impl Category {
             Category::Looks => "Cosmetic effects that keep the integrated graphics busy.",
             Category::Gaming => "Background game recording and Xbox overlays.",
             Category::Services => "Background services that are useful to some people. Read each one before turning it off.",
+            Category::Boot => "Small, measured changes to how long sign-in takes. Trim your Startup apps first: that is the best-evidenced way to speed up boot.",
+            Category::Memory => "Windows already manages memory well, and the evidence says these switches make low-RAM PCs slower, not faster. They are here so you can test them and undo them; leave them alone unless you have a reason.",
+            Category::Storage => "NTFS file system settings. On an SSD the gain is near zero; they are here for people who want them.",
             Category::Security => "These give a little speed back but weaken protection. Leave them on unless you know you need the speed.",
             Category::StoreApps => "Preinstalled Microsoft Store apps. Removing one is safe, but to get it back you reinstall it from the Microsoft Store.",
             Category::Danger => "Windows needs these to stay secure, updatable and usable, so they are off-limits to the one-click buttons. You can still change them here, but every switch asks you twice, and most can leave your PC unprotected or broken. Leave them alone unless you know exactly why.",

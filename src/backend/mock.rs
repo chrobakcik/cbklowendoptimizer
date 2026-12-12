@@ -12,6 +12,11 @@ pub struct MockBackend {
     pub services: BTreeMap<String, u32>,
     pub appx: BTreeSet<String>,
     pub power: BTreeMap<String, (u32, u32)>,
+    pub mem_compression: Option<bool>,
+    pub bcd: BTreeSet<String>,
+    pub standby_task: bool,
+    pub defender: Option<Vec<String>>,
+    pub boot_ms: Option<u64>,
     pub log: Vec<String>,
     pub data_dir: std::path::PathBuf,
 }
@@ -40,6 +45,18 @@ impl MockBackend {
             m.appx.insert(p.into());
         }
         m.power.insert(crate::model::power::PERF_BOOST_MODE.into(), (2, 2));
+        m.power.insert(crate::model::power::PROC_MIN_STATE.into(), (5, 5));
+        m.power.insert(crate::model::power::PERF_EPP.into(), (25, 33));
+        m.mem_compression = Some(true);
+        m.defender = Some(vec![]);
+        m.boot_ms = Some(31_000);
+        let nics = r"system\currentcontrolset\services\tcpip\parameters\interfaces";
+        for g in ["{aaaa-1}", "{bbbb-2}"] {
+            m.keys.insert((Hive::Hklm, format!("{nics}\\{g}")));
+        }
+        for s in ["esif_uf"] {
+            m.services.insert(s.into(), start::AUTO);
+        }
         let run = r"Software\Microsoft\Windows\CurrentVersion\Run";
         m.reg.insert((Hive::Hkcu, run.to_ascii_lowercase(), "onedrive".into()), RegValue::Sz(r#""C:\Program Files\Microsoft OneDrive\OneDrive.exe" /background"#.into()));
         let hrun = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
@@ -125,6 +142,52 @@ impl Backend for MockBackend {
         }
         self.log.push(format!("power {setting} ac={ac:?} dc={dc:?}"));
         Ok(())
+    }
+    fn mem_compression_get(&self) -> Option<bool> {
+        self.mem_compression
+    }
+    fn mem_compression_set(&mut self, enabled: bool) -> Result<()> {
+        self.log.push(format!("memory compression {enabled}"));
+        self.mem_compression = Some(enabled);
+        Ok(())
+    }
+    fn bcd_get(&self, element: &str) -> Option<bool> {
+        Some(self.bcd.contains(element))
+    }
+    fn bcd_set(&mut self, element: &str, on: bool) -> Result<()> {
+        self.log.push(format!("bcd {element} {on}"));
+        if on {
+            self.bcd.insert(element.to_string());
+        } else {
+            self.bcd.remove(element);
+        }
+        Ok(())
+    }
+    fn standby_task_get(&self) -> Option<bool> {
+        Some(self.standby_task)
+    }
+    fn standby_task_set(&mut self, enabled: bool) -> Result<()> {
+        self.log.push(format!("standby task {enabled}"));
+        self.standby_task = enabled;
+        Ok(())
+    }
+    fn defender_exclusions_get(&self) -> Option<Vec<String>> {
+        self.defender.clone()
+    }
+    fn defender_exclusion_add(&mut self, path: &str) -> Result<()> {
+        let list = self.defender.as_mut().ok_or("Defender not available")?;
+        if !list.iter().any(|p| p.eq_ignore_ascii_case(path)) {
+            list.push(path.to_string());
+        }
+        Ok(())
+    }
+    fn defender_exclusion_remove(&mut self, path: &str) -> Result<()> {
+        let list = self.defender.as_mut().ok_or("Defender not available")?;
+        list.retain(|p| !p.eq_ignore_ascii_case(path));
+        Ok(())
+    }
+    fn last_boot_ms(&self) -> Option<u64> {
+        self.boot_ms
     }
     fn run_uninstaller(&mut self, command: &str) -> Result<()> {
         self.log.push(format!("run {command}"));
