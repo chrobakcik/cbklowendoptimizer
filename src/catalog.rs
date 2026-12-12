@@ -484,6 +484,60 @@ pub fn all() -> Vec<Tweak> {
             community: true,
             actions: vec![Action::Service { name: "esif_uf", off: start::DISABLED, on: start::AUTO }],
         },
+        // HAGS, Nagle
+        Tweak {
+            id: "hags",
+            name: "Hardware GPU scheduling (HAGS)",
+            category: Gaming,
+            tier: Tier::TradeOff,
+            description: "Off: Windows schedules GPU work in software. Independent tests found no significant gain from HAGS, and Intel lists only Arc B-Series as supported. UNVERIFIED on integrated graphics. Turn off if a game stutters.",
+            effect: Effect::Restart,
+            community: true,
+            actions: vec![pref(Hklm, r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode", 1, 2)],
+        },
+        Tweak {
+            id: "nagle",
+            name: "Network packet batching (Nagle)",
+            category: Gaming,
+            tier: Tier::TradeOff,
+            description: "Off: sends small packets at once on every network card (TcpAckFrequency and TCPNoDelay). The evidence covers request-and-reply apps, not games. UNVERIFIED for gaming.",
+            effect: Effect::Restart,
+            community: true,
+            actions: vec![
+                Action::RegEach { hive: Hklm, parent: r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces", name: "TcpAckFrequency", off: RegValue::Dword(1), on: None },
+                Action::RegEach { hive: Hklm, parent: r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces", name: "TCPNoDelay", off: RegValue::Dword(1), on: None },
+            ],
+        },
+        Tweak {
+            id: "quiet_boot",
+            name: "Windows boot animation",
+            category: Boot,
+            tier: Tier::TradeOff,
+            description: "Off: sets the quietboot flag so Windows skips the boot logo and spinner. UNVERIFIED: no gain was measured. Needs administrator rights.",
+            effect: Effect::Restart,
+            community: true,
+            actions: vec![Action::Bcd { element: "quietboot" }],
+        },
+        Tweak {
+            id: "standby_clear",
+            name: "Windows keeping standby memory as cache",
+            category: Memory,
+            tier: Tier::TradeOff,
+            description: "Off: a scheduled task empties Windows' standby memory every 5 minutes. Standby memory is cache that Windows reuses, so clearing it mostly forces files to be read from disk again. Helps only in rare game-stutter cases. UNVERIFIED: the clearing script is untested.",
+            effect: Effect::Immediate,
+            community: true,
+            actions: vec![Action::StandbyTask],
+        },
+        Tweak {
+            id: "defender_exclusions",
+            name: "Defender scanning my game folders",
+            category: Security,
+            tier: Tier::TradeOff,
+            description: "Off: Defender skips the folders you list below, so games load and update with less scanning. Nothing was measured. Only folders you pick are touched, and exclusions that were already there are left alone.",
+            effect: Effect::Immediate,
+            community: true,
+            actions: vec![Action::DefenderExclusions],
+        },
     ];
 
     // ---------------------------------------------------------------- Store apps
@@ -547,6 +601,24 @@ pub fn all() -> Vec<Tweak> {
     v
 }
 
+/// Folders Defender exclusions may never cover.
+pub fn exclusion_path_allowed(path: &str) -> bool {
+    let p = path.trim().trim_end_matches('\\').to_ascii_lowercase().replace('/', "\\");
+    if p.len() < 4 || !p.contains('\\') {
+        return false; // empty, a bare drive like d:, or no folder at all
+    }
+    let blocked_whole = ["c:\\windows", "c:\\users", "c:\\program files", "c:\\program files (x86)", "c:\\programdata"];
+    if blocked_whole.contains(&p.as_str()) || p.starts_with("c:\\windows\\") {
+        return false;
+    }
+    let parts: Vec<&str> = p.split('\\').collect();
+    if parts.len() == 3 && parts[1] == "users" {
+        return false; // the user profile root
+    }
+    let blocked_tails = ["\\downloads", "\\temp", "\\tmp", "\\desktop", "\\documents", "\\appdata", "\\local", "\\roaming"];
+    !blocked_tails.iter().any(|t| p.ends_with(t))
+}
+
 /// What you give up by turning a TRADE-OFF or DANGEROUS switch off. Empty for safe ones.
 pub fn cost_for(id: &str) -> &'static str {
     match id {
@@ -566,6 +638,11 @@ pub fn cost_for(id: &str) -> &'static str {
         "cpu_min_state" => "The CPU never slows down when idle: more heat, fan noise and power use.",
         "cpu_epp" => "More heat and fan noise when plugged in.",
         "intel_dtt" => "The laptop may run hotter or louder, because your maker's power limits are no longer enforced.",
+        "hags" => "Some games and frame-generation features on supported GPUs need it on.",
+        "nagle" => "Slightly more network packets; a little more CPU use while online.",
+        "quiet_boot" => "A stuck boot looks like a black screen instead of a spinner.",
+        "standby_clear" => "Programs re-read files from disk right after each clear, so apps can feel slower.",
+        "defender_exclusions" => "Malware inside an excluded folder is not scanned.",
         "turbo_dc" => "Big apps open and exports run slower on battery.",
         "turbo_ac" => "Big apps open and exports run slower, even when plugged in.",
         "sysmain" => "Apps may open up to 2.7x slower after a restart.",
@@ -591,7 +668,7 @@ pub const NEVER_TOUCHED: &[(&str, &str)] = &[
     ("App Installer, VCLibs, UI.Xaml, .NET & App Runtime packages", "Other apps depend on them, so there is no switch."),
     ("Edge WebView2 Runtime", "Widgets, Teams, Outlook and many other apps need it to run. There is no switch."),
     ("Windows Update and Defender 'off' registry hacks, DISM /ResetBase, `fsutil 8dot3name strip`", "They cannot be undone cleanly and can break updates or programs, so there is no switch."),
-    ("msconfig 'Number of processors' and RAM cleaners / standby-list clearing", "Windows already uses every core, and clearing standby memory only forces files to be re-read from disk. No gain, so there is no switch."),
+    ("msconfig 'Number of processors'", "Windows already uses every core. Setting a lower number can only cut performance, so there is no switch."),
     ("Stripped Windows builds (Tiny11 etc.)", "Not a setting. Updates commonly fail with error 0x800f081f."),
 ];
 
@@ -628,7 +705,7 @@ mod tests {
                             assert_ne!(*off, RegValue::Dword(100));
                         }
                     }
-                    Action::Power { .. } | Action::MemCompression => {}
+                    Action::Power { .. } | Action::MemCompression | Action::Bcd { .. } | Action::StandbyTask | Action::DefenderExclusions | Action::RegEach { .. } => {}
                 }
             }
         }
@@ -656,6 +733,20 @@ mod danger_tests {
                     assert!(!["PlugPlay", "Winmgmt", "ProfSvc", "tiledatamodelsvc", "Themes", "LSM"].iter().any(|b| b.eq_ignore_ascii_case(name)), "{name}");
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod exclusion_tests {
+    use super::exclusion_path_allowed as ok;
+
+    #[test]
+    fn defender_exclusion_guard() {
+        assert!(ok(r"D:\Games\MyGame"));
+        assert!(ok(r"C:\Games"));
+        for bad in [r"C:\Users\me\Downloads", r"C:\Users\me", r"C:\Windows", r"C:\Windows\System32", r"C:\Users\me\AppData\Local\Temp", r"C:\", "", "D:", r"C:\Program Files"] {
+            assert!(!ok(bad), "should refuse {bad}");
         }
     }
 }

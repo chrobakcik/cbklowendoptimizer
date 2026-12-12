@@ -12,16 +12,16 @@ A small Windows 11 app (Rust + egui, one 4 MB `.exe`, no install) with an on/off
 
 | Page | What it does |
 |---|---|
-| Health check | Checks your Windows build. 26H2 (build 26300.9818+) saved about 1.3–1.7 GB of RAM at idle in an 8 GB test. Also detects a **single RAM stick** (half-speed memory) and names the exact module to add. |
+| Health check | Shows the last boot time (Windows' Event ID 100), so you can compare before and after a change. Checks your Windows build. 26H2 (build 26300.9818+) saved about 1.3–1.7 GB of RAM at idle in an 8 GB test. Also detects a **single RAM stick** (half-speed memory) and names the exact module to add. |
 | Cool mode | Turbo boost off, separately on battery and when plugged in. This is the biggest heat and fan-noise reduction. |
 | AI & web extras | Widgets, Copilot, Recall, AI Fabric service, Edge startup boost, Edge background running, Edge idle-tab sleeping, Edge memory limit, Bing in Start search |
 | Ads, tips & tracking | Suggestions and ads, optional diagnostic data, DiagTrack, sharing updates with other PCs (Delivery Optimization) |
 | Visual effects | Transparency, animations |
-| Gaming extras | Background game recording, Game Mode, timer resolution, background CPU share, network throttling, foreground priority, CPU minimum state and energy preference when plugged in |
+| Gaming extras | Background game recording, Game Mode, timer resolution, HAGS, Nagle, background CPU share, network throttling, foreground priority, CPU minimum state and energy preference when plugged in |
 | Background services | SysMain, Print Spooler, offline maps, Store apps running in the background, Intel Dynamic Tuning service |
-| Security trade-offs | Memory Integrity (asks for confirmation; not recommended) |
-| Startup & boot | Fast Startup, startup-app delay after sign-in |
-| Memory (RAM) | Memory compression, pagefile. Evidence says both hurt low-RAM PCs; they are here to test and undo |
+| Security trade-offs | Memory Integrity (asks for confirmation; not recommended), Defender skipping folders you list on that page (your own game folders only) |
+| Startup & boot | Fast Startup, startup-app delay after sign-in, boot animation |
+| Memory (RAM) | Memory compression, pagefile, standby-memory clearing (a scheduled task). Evidence says both hurt low-RAM PCs; they are here to test and undo |
 | Disk (NTFS) | Last-access time stamps, 8.3 short names, NTFS memory pool |
 | Preinstalled apps | One switch per removable Store app. Only apps actually installed are shown. |
 | Startup apps | Same switch as Task Manager's Startup tab. Marks what to keep (AcerSense, audio, touchpad). |

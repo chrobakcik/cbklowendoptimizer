@@ -22,6 +22,8 @@ struct View {
     has_backup: bool,
     admin: bool,
     restart_needed: bool,
+    boot_ms: Option<u64>,
+    exclusions: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,6 +53,8 @@ enum Job {
     Uninstall { name: String, command: String },
     Open(&'static str),
     Rescan,
+    AddExclusion(String),
+    RemoveExclusion(String),
 }
 
 pub struct App {
@@ -62,6 +66,7 @@ pub struct App {
     shown_page: Page,
     fade_start: f64,
     confirm: Option<Confirm>,
+    exclusion_input: String,
 }
 
 // Palette
@@ -125,6 +130,7 @@ impl App {
             shown_page: Page::Overview,
             fade_start: -10.0,
             confirm: None,
+            exclusion_input: String::new(),
         };
         // Development aid: open a given page when previewing on Linux.
         #[cfg(not(windows))]
@@ -159,6 +165,7 @@ impl App {
                 Job::Feature { .. } | Job::Startup { .. } => "Applying…".into(),
                 Job::Uninstall { name, .. } => format!("Starting the {name} uninstaller…"),
                 Job::Open(_) => "Opening…".into(),
+                Job::AddExclusion(_) | Job::RemoveExclusion(_) => "Saving the folder list…".into(),
             });
         }
         let engine = self.engine.clone();
@@ -208,6 +215,14 @@ impl App {
                     Ok(()) => (true, format!("{name}: follow the uninstaller window, then press Rescan.")),
                     Err(m) => (false, m),
                 }),
+                Job::AddExclusion(path) => msgs.push(match e.add_exclusion_path(&path) {
+                    Ok(m) => (true, m),
+                    Err(m) => (false, m),
+                }),
+                Job::RemoveExclusion(path) => msgs.push(match e.remove_exclusion_path(&path) {
+                    Ok(m) => (true, m),
+                    Err(m) => (false, m),
+                }),
                 Job::Open(uri) => {
                     if let Err(m) = e.backend.open_uri(uri) {
                         msgs.push((false, m));
@@ -222,6 +237,8 @@ impl App {
             let startup_list = startup::scan(e.backend.as_ref());
             let programs_list = programs::scan(e.backend.as_ref());
             let diag = if full { Some(e.backend.diagnostics_json().and_then(|j| diag::parse(&j))) } else { None };
+            let boot_ms = if full { e.backend.last_boot_ms() } else { None };
+            let exclusions = e.exclusion_paths();
             let admin = e.backend.is_admin();
             let has_backup = e.has_backup();
             drop(e);
@@ -234,6 +251,10 @@ impl App {
                 v.diag = diag;
             }
             v.admin = admin;
+            if full {
+                v.boot_ms = boot_ms;
+            }
+            v.exclusions = exclusions;
             v.has_backup = has_backup;
             v.restart_needed |= restart;
             v.ready = true;
@@ -474,6 +495,7 @@ impl eframe::App for App {
                         ui.add_space(6.0);
                         let tweaks: Vec<Tweak> = self.tweaks.iter().filter(|t| t.category == c).cloned().collect();
                         let states = v.states.clone();
+                        let exclusions = v.exclusions.clone();
                         drop(v);
                         for t in tweaks {
                             let st = states.get(t.id).copied().unwrap_or(FeatureState::NotPresent);
@@ -495,6 +517,29 @@ impl eframe::App for App {
                                     job = Some(j);
                                 }
                             }
+                        }
+                        if c == Category::Security {
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("Defender: folders to skip").strong());
+                            card(ui, |ui| {
+                                ui.label(RichText::new(r"Add a folder such as D:\Games. The 'Defender scanning my game folders' switch above appears once a folder is listed. Downloads, Temp, Desktop, Documents, AppData, your user folder, Windows and Program Files are refused.").color(MUTED));
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::TextEdit::singleline(&mut self.exclusion_input).hint_text(r"D:\Games").desired_width(360.0));
+                                    let can_add = enabled && !self.exclusion_input.trim().is_empty();
+                                    if pill_button(ui, "Add folder", Look::Plain, can_add).clicked() {
+                                        job = Some(Job::AddExclusion(self.exclusion_input.trim().to_string()));
+                                        self.exclusion_input.clear();
+                                    }
+                                });
+                                for p in &exclusions {
+                                    ui.horizontal(|ui| {
+                                        ui.label(p);
+                                        if pill_button(ui, "Remove", Look::Plain, enabled).clicked() {
+                                            job = Some(Job::RemoveExclusion(p.clone()));
+                                        }
+                                    });
+                                }
+                            });
                         }
                         if c == Category::Danger {
                             ui.add_space(8.0);
@@ -709,6 +754,15 @@ fn page_overview(ui: &mut egui::Ui, v: &View, job: &mut Option<Job>) {
                 });
             }
         }
+    }
+    if let Some(ms) = v.boot_ms {
+        card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                badge(ui, "BOOT", BLUE);
+                ui.label(RichText::new(format!("Last boot took {:.0} s", ms as f64 / 1000.0)).strong());
+            });
+            ui.label(RichText::new("From Windows' own boot log (Event ID 100). Compare the same kind of restart before and after a change. Fast Startup shutdowns can skip this event.").color(MUTED));
+        });
     }
     ui.add_space(8.0);
     ui.label(RichText::new("Where to start").strong());

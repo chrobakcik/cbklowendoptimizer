@@ -88,6 +88,15 @@ pub enum Action {
     },
     /// Windows memory compression. Off = disabled. Restored from the backup.
     MemCompression,
+    /// Like `Reg`, but for every subkey of `parent` (for example every network card).
+    RegEach { hive: Hive, parent: &'static str, name: &'static str, off: RegValue, on: Option<RegValue> },
+    /// A boot-menu (BCD) flag. Off = the flag is set to "yes"; on = the flag is removed.
+    Bcd { element: &'static str },
+    /// A scheduled task that empties Windows' standby memory every 5 minutes. Off = task installed.
+    StandbyTask,
+    /// Folders the user picked are skipped by Defender scanning. Off = the folders are excluded.
+    /// The folder list lives in the backup file and is edited on the Security page.
+    DefenderExclusions,
 }
 
 /// How safe a switch is.

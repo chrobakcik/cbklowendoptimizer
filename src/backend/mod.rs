@@ -37,6 +37,22 @@ pub trait Backend: Send {
     fn mem_compression_get(&self) -> Option<bool>;
     fn mem_compression_set(&mut self, enabled: bool) -> Result<()>;
 
+    // Boot-menu flags: `Some(true)` = the element is set. `None` = not readable.
+    fn bcd_get(&self, element: &str) -> Option<bool>;
+    fn bcd_set(&mut self, element: &str, on: bool) -> Result<()>;
+
+    // The scheduled task that clears standby memory: `Some(true)` = installed.
+    fn standby_task_get(&self) -> Option<bool>;
+    fn standby_task_set(&mut self, enabled: bool) -> Result<()>;
+
+    // Defender folder exclusions. `None` = Defender settings are not available.
+    fn defender_exclusions_get(&self) -> Option<Vec<String>>;
+    fn defender_exclusion_add(&mut self, path: &str) -> Result<()>;
+    fn defender_exclusion_remove(&mut self, path: &str) -> Result<()>;
+
+    /// Duration of the last boot in milliseconds, from Windows' boot log (Event ID 100).
+    fn last_boot_ms(&self) -> Option<u64>;
+
     // Misc
     /// Run a program's uninstaller command line (shows the vendor's own uninstaller).
     fn run_uninstaller(&mut self, command: &str) -> Result<()>;

@@ -16,12 +16,17 @@ pub enum Original {
     Power(u32, u32),
     /// Whether memory compression was enabled.
     Flag(bool),
+    /// Defender folders this app added (and so removes again).
+    Paths(Vec<String>),
 }
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Backup {
     /// Key: see `backup_key`.
     pub entries: BTreeMap<String, Original>,
+    /// Folders the user picked for the Defender exclusion switch.
+    #[serde(default)]
+    pub exclusion_paths: Vec<String>,
 }
 
 fn backup_key(a: &Action) -> Option<String> {
@@ -30,6 +35,10 @@ fn backup_key(a: &Action) -> Option<String> {
         Action::Service { name, .. } => Some(format!("svc:{}", name.to_ascii_lowercase())),
         Action::Power { setting, .. } => Some(format!("pwr:{setting}")),
         Action::MemCompression => Some("mem:compression".to_string()),
+        Action::Bcd { element } => Some(format!("bcd:{}", element.to_ascii_lowercase())),
+        Action::StandbyTask => Some("task:standby".to_string()),
+        Action::DefenderExclusions => Some("defender:paths".to_string()),
+        Action::RegEach { .. } => None, // expanded into one `Reg` per subkey first
         Action::Appx { .. } => None,
     }
 }
@@ -89,6 +98,16 @@ impl Engine {
                 Some(cur >= *off)
             }
             Action::MemCompression => self.backend.mem_compression_get().map(|on| !on),
+            Action::Bcd { element } => self.backend.bcd_get(element),
+            Action::StandbyTask => self.backend.standby_task_get(),
+            Action::DefenderExclusions => {
+                if self.backup.exclusion_paths.is_empty() {
+                    return None;
+                }
+                let cur = self.backend.defender_exclusions_get()?;
+                Some(self.backup.exclusion_paths.iter().all(|p| cur.iter().any(|c| c.eq_ignore_ascii_case(p))))
+            }
+            Action::RegEach { .. } => None,
             Action::Appx { package } => {
                 if self.installed_appx.contains(&package.to_ascii_lowercase()) { Some(false) } else { None }
             }
@@ -99,8 +118,25 @@ impl Engine {
         }
     }
 
+    /// Turn a `RegEach` into one `Reg` per subkey that exists right now. Other actions stay as they are.
+    fn expand(&self, a: &Action) -> Vec<Action> {
+        match a {
+            Action::RegEach { hive, parent, name, off, on } => self
+                .backend
+                .reg_subkeys(*hive, parent)
+                .into_iter()
+                .map(|sub| Action::Reg {
+                    path: RegPath::new(*hive, &format!("{parent}\\{sub}"), name),
+                    off: off.clone(),
+                    on: on.clone(),
+                })
+                .collect(),
+            other => vec![other.clone()],
+        }
+    }
+
     pub fn state(&self, t: &Tweak) -> FeatureState {
-        let parts: Vec<bool> = t.actions.iter().filter_map(|a| self.action_off(a)).collect();
+        let parts: Vec<bool> = t.actions.iter().flat_map(|a| self.expand(a)).filter_map(|a| self.action_off(&a)).collect();
         if parts.is_empty() {
             FeatureState::NotPresent
         } else if parts.iter().all(|&o| o) {
@@ -127,6 +163,9 @@ impl Engine {
             Action::Service { name, .. } => self.backend.service_start(name).map(Original::Service),
             Action::Power { setting, .. } => self.backend.power_get(setting).map(|(a, d)| Original::Power(a, d)),
             Action::MemCompression => self.backend.mem_compression_get().map(Original::Flag),
+            Action::Bcd { element } => self.backend.bcd_get(element).map(Original::Flag),
+            Action::StandbyTask => self.backend.standby_task_get().map(Original::Flag),
+            Action::DefenderExclusions | Action::RegEach { .. } => None, // handled separately
             Action::Appx { .. } => None,
         };
         if let Some(o) = orig {
@@ -140,7 +179,8 @@ impl Engine {
         let t = self.tweak(id).ok_or_else(|| format!("unknown switch {id}"))?.clone();
         let mut errors = Vec::new();
         let mut notes = Vec::new();
-        for a in &t.actions {
+        let actions: Vec<Action> = t.actions.iter().flat_map(|a| self.expand(a)).collect();
+        for a in &actions {
             if self.action_off(a).is_none() {
                 continue; // not on this PC
             }
@@ -174,6 +214,10 @@ impl Engine {
             Action::Service { name, off, .. } => self.backend.set_service_start(name, *off),
             Action::Power { setting, ac, dc, .. } => self.backend.power_set(setting, *ac, *dc),
             Action::MemCompression => self.backend.mem_compression_set(false),
+            Action::Bcd { element } => self.backend.bcd_set(element, true),
+            Action::StandbyTask => self.backend.standby_task_set(true),
+            Action::DefenderExclusions => self.defender_off(),
+            Action::RegEach { .. } => Ok(()),
             Action::Appx { package } => {
                 self.backend.appx_remove(package)?;
                 self.installed_appx.remove(&package.to_ascii_lowercase());
@@ -218,12 +262,95 @@ impl Engine {
                 };
                 self.backend.mem_compression_set(target)
             }
+            Action::Bcd { element } => {
+                let target = match saved {
+                    Some(Original::Flag(f)) => f,
+                    _ => false,
+                };
+                self.backend.bcd_set(element, target)
+            }
+            Action::StandbyTask => {
+                let target = match saved {
+                    Some(Original::Flag(f)) => f,
+                    _ => false,
+                };
+                self.backend.standby_task_set(target)
+            }
+            Action::DefenderExclusions => {
+                let added = match saved {
+                    Some(Original::Paths(p)) => p,
+                    _ => vec![],
+                };
+                let errs: Vec<String> = added.iter().filter_map(|p| self.backend.defender_exclusion_remove(p).err()).collect();
+                if errs.is_empty() { Ok(()) } else { Err(errs.join("; ")) }
+            }
+            Action::RegEach { .. } => Ok(()),
             Action::Appx { package } => {
                 let _ = self.backend.open_uri(&format!("ms-windows-store://search/?query={package}"));
                 notes.push("Removed apps come back from the Microsoft Store; the Store search has been opened".into());
                 Ok(())
             }
         }
+    }
+
+    /// Exclude the user's folders from Defender. Remembers which ones this app added, so only those are undone.
+    fn defender_off(&mut self) -> Result<()> {
+        let cur = self
+            .backend
+            .defender_exclusions_get()
+            .ok_or_else(|| "Windows Defender settings are not available on this PC".to_string())?;
+        let mut added = match self.backup.entries.get("defender:paths") {
+            Some(Original::Paths(p)) => p.clone(),
+            _ => vec![],
+        };
+        let mut errs = Vec::new();
+        for p in self.backup.exclusion_paths.clone() {
+            if cur.iter().any(|c| c.eq_ignore_ascii_case(&p)) {
+                continue; // already excluded (not by us): leave it alone
+            }
+            match self.backend.defender_exclusion_add(&p) {
+                Ok(()) => {
+                    if !added.iter().any(|a| a.eq_ignore_ascii_case(&p)) {
+                        added.push(p);
+                    }
+                }
+                Err(e) => errs.push(e),
+            }
+        }
+        self.backup.entries.insert("defender:paths".into(), Original::Paths(added));
+        if errs.is_empty() { Ok(()) } else { Err(errs.join("; ")) }
+    }
+
+    pub fn exclusion_paths(&self) -> Vec<String> {
+        self.backup.exclusion_paths.clone()
+    }
+
+    /// Add a folder to the Defender list (not excluded until the switch is turned off).
+    pub fn add_exclusion_path(&mut self, path: &str) -> Result<String> {
+        let p = path.trim().trim_end_matches('\\').to_string();
+        if !crate::catalog::exclusion_path_allowed(&p) {
+            return Err(format!("{p} is not allowed. Downloads, Temp, Desktop, Documents, AppData, your user folder, Windows and Program Files are refused."));
+        }
+        if self.backup.exclusion_paths.iter().any(|x| x.eq_ignore_ascii_case(&p)) {
+            return Ok(format!("{p} is already in the list"));
+        }
+        self.backup.exclusion_paths.push(p.clone());
+        self.save_backup()?;
+        Ok(format!("{p} added. Turn the switch off to skip it in Defender scans."))
+    }
+
+    /// Remove a folder from the list. If this app had excluded it, the exclusion is undone first.
+    pub fn remove_exclusion_path(&mut self, path: &str) -> Result<String> {
+        let ours = matches!(self.backup.entries.get("defender:paths"), Some(Original::Paths(p)) if p.iter().any(|a| a.eq_ignore_ascii_case(path)));
+        if ours {
+            self.backend.defender_exclusion_remove(path)?;
+            if let Some(Original::Paths(p)) = self.backup.entries.get_mut("defender:paths") {
+                p.retain(|a| !a.eq_ignore_ascii_case(path));
+            }
+        }
+        self.backup.exclusion_paths.retain(|x| !x.eq_ignore_ascii_case(path));
+        self.save_backup()?;
+        Ok(format!("{path} removed from the list"))
     }
 
     /// Turn off every Safe-tier feature that is currently on.
@@ -251,7 +378,7 @@ impl Engine {
         let ids: Vec<&'static str> = self
             .tweaks
             .iter()
-            .filter(|t| t.actions.iter().any(|a| backup_key(a).is_some_and(|k| self.backup.entries.contains_key(&k))))
+            .filter(|t| t.actions.iter().flat_map(|a| self.expand(a)).any(|a| backup_key(&a).is_some_and(|k| self.backup.entries.contains_key(&k))))
             .map(|t| t.id)
             .collect();
         let mut done = 0;
@@ -441,5 +568,80 @@ mod tests {
         }
         let t = e.tweak("edge_sleeping_tabs").unwrap().clone();
         assert_eq!(e.state(&t), FeatureState::Off, "the one safe addition is applied");
+    }
+
+    #[test]
+    fn nagle_expands_to_every_network_card_and_restores() {
+        let (mut e, _) = engine();
+        let t = e.tweak("nagle").unwrap().clone();
+        assert_eq!(e.state(&t), FeatureState::On);
+        let nic = r"system\currentcontrolset\services\tcpip\parameters\interfaces\{aaaa-1}";
+        let p = RegPath::new(Hive::Hklm, nic, "TcpAckFrequency");
+        e.backend.reg_set(&p, &RegValue::Dword(2)).unwrap();
+        e.set_feature("nagle", false).unwrap();
+        assert_eq!(e.state(&t), FeatureState::Off);
+        assert_eq!(e.backend.reg_get(&p), Some(RegValue::Dword(1)));
+        let p2 = RegPath::new(Hive::Hklm, r"system\currentcontrolset\services\tcpip\parameters\interfaces\{bbbb-2}", "TCPNoDelay");
+        assert_eq!(e.backend.reg_get(&p2), Some(RegValue::Dword(1)), "second card too");
+        e.set_feature("nagle", true).unwrap();
+        assert_eq!(e.backend.reg_get(&p), Some(RegValue::Dword(2)), "original value comes back");
+        assert_eq!(e.backend.reg_get(&p2), None, "value that did not exist is removed");
+    }
+
+    #[test]
+    fn quiet_boot_and_standby_task_toggle() {
+        let (mut e, _) = engine();
+        e.set_feature("quiet_boot", false).unwrap();
+        assert_eq!(e.backend.bcd_get("quietboot"), Some(true));
+        e.set_feature("quiet_boot", true).unwrap();
+        assert_eq!(e.backend.bcd_get("quietboot"), Some(false));
+        e.set_feature("standby_clear", false).unwrap();
+        assert_eq!(e.backend.standby_task_get(), Some(true));
+        e.set_feature("standby_clear", true).unwrap();
+        assert_eq!(e.backend.standby_task_get(), Some(false));
+    }
+
+    #[test]
+    fn defender_exclusions_only_undo_what_the_app_added() {
+        let (mut e, _) = engine();
+        let t = e.tweak("defender_exclusions").unwrap().clone();
+        assert_eq!(e.state(&t), FeatureState::NotPresent, "hidden until a folder is listed");
+        assert!(e.add_exclusion_path(r"C:\Users\me\Downloads").is_err());
+        e.backend.defender_exclusion_add(r"D:\Existing").unwrap();
+        e.add_exclusion_path(r"D:\Existing").unwrap();
+        e.add_exclusion_path(r"D:\Games").unwrap();
+        assert_eq!(e.state(&t), FeatureState::On);
+        e.set_feature("defender_exclusions", false).unwrap();
+        assert_eq!(e.state(&t), FeatureState::Off);
+        e.set_feature("defender_exclusions", true).unwrap();
+        let left = e.backend.defender_exclusions_get().unwrap();
+        assert_eq!(left, vec![r"D:\Existing".to_string()], "only our folder is removed");
+    }
+
+    #[test]
+    fn removing_a_listed_folder_undoes_its_exclusion() {
+        let (mut e, _) = engine();
+        e.add_exclusion_path(r"D:\Games").unwrap();
+        e.set_feature("defender_exclusions", false).unwrap();
+        e.remove_exclusion_path(r"D:\Games").unwrap();
+        assert_eq!(e.backend.defender_exclusions_get().unwrap(), Vec::<String>::new());
+        assert!(e.exclusion_paths().is_empty());
+    }
+
+    #[test]
+    fn new_switches_survive_restore_all_and_stay_out_of_apply_safe() {
+        let (mut e, _) = engine();
+        e.add_exclusion_path(r"D:\Games").unwrap();
+        e.apply_safe();
+        for id in ["nagle", "quiet_boot", "standby_clear", "defender_exclusions", "hags"] {
+            let t = e.tweak(id).unwrap().clone();
+            assert_ne!(e.state(&t), FeatureState::Off, "{id} must not be applied in bulk");
+        }
+        for id in ["nagle", "quiet_boot", "standby_clear", "defender_exclusions", "hags"] {
+            e.set_feature(id, false).unwrap();
+        }
+        let (_, errs) = e.restore_all();
+        assert!(errs.is_empty(), "{errs:?}");
+        assert!(!e.has_backup(), "nothing left in the backup");
     }
 }
