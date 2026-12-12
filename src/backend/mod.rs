@@ -33,6 +33,10 @@ pub trait Backend: Send {
     fn power_get(&self, setting: &str) -> Option<(u32, u32)>;
     fn power_set(&mut self, setting: &str, ac: Option<u32>, dc: Option<u32>) -> Result<()>;
 
+    // Memory compression: `None` = not available on this PC.
+    fn mem_compression_get(&self) -> Option<bool>;
+    fn mem_compression_set(&mut self, enabled: bool) -> Result<()>;
+
     // Misc
     /// Run a program's uninstaller command line (shows the vendor's own uninstaller).
     fn run_uninstaller(&mut self, command: &str) -> Result<()>;

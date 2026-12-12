@@ -12,6 +12,7 @@ pub struct MockBackend {
     pub services: BTreeMap<String, u32>,
     pub appx: BTreeSet<String>,
     pub power: BTreeMap<String, (u32, u32)>,
+    pub mem_compression: Option<bool>,
     pub log: Vec<String>,
     pub data_dir: std::path::PathBuf,
 }
@@ -40,6 +41,12 @@ impl MockBackend {
             m.appx.insert(p.into());
         }
         m.power.insert(crate::model::power::PERF_BOOST_MODE.into(), (2, 2));
+        m.power.insert(crate::model::power::PROC_MIN_STATE.into(), (5, 5));
+        m.power.insert(crate::model::power::PERF_EPP.into(), (25, 33));
+        m.mem_compression = Some(true);
+        for s in ["esif_uf"] {
+            m.services.insert(s.into(), start::AUTO);
+        }
         let run = r"Software\Microsoft\Windows\CurrentVersion\Run";
         m.reg.insert((Hive::Hkcu, run.to_ascii_lowercase(), "onedrive".into()), RegValue::Sz(r#""C:\Program Files\Microsoft OneDrive\OneDrive.exe" /background"#.into()));
         let hrun = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
@@ -124,6 +131,14 @@ impl Backend for MockBackend {
             e.1 = d;
         }
         self.log.push(format!("power {setting} ac={ac:?} dc={dc:?}"));
+        Ok(())
+    }
+    fn mem_compression_get(&self) -> Option<bool> {
+        self.mem_compression
+    }
+    fn mem_compression_set(&mut self, enabled: bool) -> Result<()> {
+        self.log.push(format!("memory compression {enabled}"));
+        self.mem_compression = Some(enabled);
         Ok(())
     }
     fn run_uninstaller(&mut self, command: &str) -> Result<()> {

@@ -14,6 +14,8 @@ pub enum Original {
     Service(u32),
     /// (AC, DC)
     Power(u32, u32),
+    /// Whether memory compression was enabled.
+    Flag(bool),
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -27,6 +29,7 @@ fn backup_key(a: &Action) -> Option<String> {
         Action::Reg { path, .. } => Some(format!("reg:{}", path.display().to_ascii_lowercase())),
         Action::Service { name, .. } => Some(format!("svc:{}", name.to_ascii_lowercase())),
         Action::Power { setting, .. } => Some(format!("pwr:{setting}")),
+        Action::MemCompression => Some("mem:compression".to_string()),
         Action::Appx { .. } => None,
     }
 }
@@ -85,6 +88,7 @@ impl Engine {
                 // "Off" means at least as restricted as the target (Disabled counts as off for a Manual target).
                 Some(cur >= *off)
             }
+            Action::MemCompression => self.backend.mem_compression_get().map(|on| !on),
             Action::Appx { package } => {
                 if self.installed_appx.contains(&package.to_ascii_lowercase()) { Some(false) } else { None }
             }
@@ -122,6 +126,7 @@ impl Engine {
             Action::Reg { path, .. } => Some(Original::Reg(self.backend.reg_get(path))),
             Action::Service { name, .. } => self.backend.service_start(name).map(Original::Service),
             Action::Power { setting, .. } => self.backend.power_get(setting).map(|(a, d)| Original::Power(a, d)),
+            Action::MemCompression => self.backend.mem_compression_get().map(Original::Flag),
             Action::Appx { .. } => None,
         };
         if let Some(o) = orig {
@@ -168,6 +173,7 @@ impl Engine {
             Action::Reg { path, off, .. } => self.backend.reg_set(path, off),
             Action::Service { name, off, .. } => self.backend.set_service_start(name, *off),
             Action::Power { setting, ac, dc, .. } => self.backend.power_set(setting, *ac, *dc),
+            Action::MemCompression => self.backend.mem_compression_set(false),
             Action::Appx { package } => {
                 self.backend.appx_remove(package)?;
                 self.installed_appx.remove(&package.to_ascii_lowercase());
@@ -203,6 +209,14 @@ impl Engine {
                 };
                 // Only restore the half (AC/DC) this switch controls.
                 self.backend.power_set(setting, ac.map(|_| orig_ac), dc.map(|_| orig_dc))
+            }
+            Action::MemCompression => {
+                // Windows default is on, so that is the fallback when there is no backup.
+                let target = match saved {
+                    Some(Original::Flag(f)) => f,
+                    _ => true,
+                };
+                self.backend.mem_compression_set(target)
             }
             Action::Appx { package } => {
                 let _ = self.backend.open_uri(&format!("ms-windows-store://search/?query={package}"));
@@ -381,5 +395,51 @@ mod tests {
                 assert_ne!(e.state(&t), FeatureState::Off, "{} not restored", t.id);
             }
         }
+    }
+
+    #[test]
+    fn pagefile_off_restores_original_list() {
+        let (mut e, _) = engine();
+        let p = RegPath::new(Hive::Hklm, r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management", "PagingFiles");
+        let orig = RegValue::MultiSz(vec![r"C:\pagefile.sys 2048 4096".into()]);
+        e.backend.reg_set(&p, &orig).unwrap();
+        e.set_feature("pagefile", false).unwrap();
+        assert_eq!(e.backend.reg_get(&p), Some(RegValue::MultiSz(vec![])));
+        e.set_feature("pagefile", true).unwrap();
+        assert_eq!(e.backend.reg_get(&p), Some(orig), "custom pagefile size must come back exactly");
+    }
+
+    #[test]
+    fn memory_compression_off_then_on() {
+        let (mut e, _) = engine();
+        let t = e.tweak("memory_compression").unwrap().clone();
+        assert_eq!(e.state(&t), FeatureState::On);
+        e.set_feature("memory_compression", false).unwrap();
+        assert_eq!(e.backend.mem_compression_get(), Some(false));
+        assert_eq!(e.state(&t), FeatureState::Off);
+        e.set_feature("memory_compression", true).unwrap();
+        assert_eq!(e.backend.mem_compression_get(), Some(true));
+    }
+
+    #[test]
+    fn plugged_in_cpu_switches_leave_battery_alone() {
+        let (mut e, _) = engine();
+        let min = power::PROC_MIN_STATE;
+        e.set_feature("cpu_min_state", false).unwrap();
+        assert_eq!(e.backend.power_get(min), Some((100, 5)));
+        e.set_feature("cpu_min_state", true).unwrap();
+        assert_eq!(e.backend.power_get(min), Some((5, 5)));
+    }
+
+    #[test]
+    fn new_tradeoffs_are_never_applied_in_bulk() {
+        let (mut e, _) = engine();
+        e.apply_safe();
+        for id in ["pagefile", "memory_compression", "fast_startup", "game_mode", "intel_dtt", "edge_memory_limit", "ntfs_8dot3"] {
+            let t = e.tweak(id).unwrap().clone();
+            assert_ne!(e.state(&t), FeatureState::Off, "{id} must stay untouched");
+        }
+        let t = e.tweak("edge_sleeping_tabs").unwrap().clone();
+        assert_eq!(e.state(&t), FeatureState::Off, "the one safe addition is applied");
     }
 }

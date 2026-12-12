@@ -19,6 +19,14 @@ const SEARCH: &str = r"Software\Microsoft\Windows\CurrentVersion\Search";
 const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 const VISUALFX: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects";
+const POWER_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Power";
+const MEMMAN: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
+const FILESYSTEM: &str = r"SYSTEM\CurrentControlSet\Control\FileSystem";
+const KERNEL: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\kernel";
+const SYSPROFILE: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile";
+const PRIORITY: &str = r"SYSTEM\CurrentControlSet\Control\PriorityControl";
+const SERIALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize";
+const GAMEBAR: &str = r"Software\Microsoft\GameBar";
 const HVCI: &str = r"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity";
 
 /// Policy value: off = `v`, on = delete the policy (Windows default).
@@ -294,6 +302,188 @@ pub fn all() -> Vec<Tweak> {
                 on: Some(RegValue::Dword(1)),
             }],
         },
+
+        // ---------------------------------------------------------------- Research additions (Dec 2026)
+        // Edge
+        Tweak {
+            id: "edge_sleeping_tabs",
+            name: "Edge keeping idle tabs awake",
+            category: AiAndWeb,
+            tier: Tier::Safe,
+            description: "Off: Edge puts tabs you have not used for 5 minutes to sleep and frees their memory. Tabs reload when you click them. Microsoft-documented policy; the memory saved was not measured.",
+            effect: Effect::Immediate,
+            community: false,
+            actions: vec![pol(Hklm, POL_EDGE, "SleepingTabsEnabled", 1), pol(Hklm, POL_EDGE, "SleepingTabsTimeout", 300)],
+        },
+        Tweak {
+            id: "edge_memory_limit",
+            name: "Edge using as much memory as it wants",
+            category: AiAndWeb,
+            tier: Tier::TradeOff,
+            description: "Off: Edge discards background tabs once it passes about 1.5 GB (policy TotalMemoryLimitMb). Keeps Edge from filling an 8 GB laptop; discarded tabs reload when opened.",
+            effect: Effect::Immediate,
+            community: false,
+            actions: vec![pol(Hklm, POL_EDGE, "TotalMemoryLimitMb", 1536)],
+        },
+        // Startup & boot
+        Tweak {
+            id: "fast_startup",
+            name: "Fast Startup (hybrid shutdown)",
+            category: Boot,
+            tier: Tier::TradeOff,
+            description: "Off: Shut down fully each time. On an SSD, boot is only seconds slower (4 s vs 9-10 s in one NVMe test) and updates and drivers apply properly. Leave it on for a hard disk.",
+            effect: Effect::Restart,
+            community: false,
+            actions: vec![pref(Hklm, POWER_KEY, "HiberbootEnabled", 0, 1)],
+        },
+        Tweak {
+            id: "startup_delay",
+            name: "Startup-app delay after sign-in",
+            category: Boot,
+            tier: Tier::TradeOff,
+            description: "Off: startup apps start right away instead of after a delay. One high-end PC cut the wait from 2m30s to about 30 s. It does not speed up boot itself. Trim Startup apps first.",
+            effect: Effect::SignOut,
+            community: true,
+            actions: vec![pol(Hkcu, SERIALIZE, "StartupDelayInMSec", 0), pol(Hkcu, SERIALIZE, "WaitForIdleState", 0)],
+        },
+        // Memory
+        Tweak {
+            id: "memory_compression",
+            name: "Memory compression",
+            category: Memory,
+            tier: Tier::TradeOff,
+            description: "Off: stops Windows compressing idle memory. In a 16 GB test this made disk paging about 35x heavier. No 8 GB test exists, but the mechanism points the wrong way for low-RAM PCs.",
+            effect: Effect::Restart,
+            community: true,
+            actions: vec![Action::MemCompression],
+        },
+        Tweak {
+            id: "pagefile",
+            name: "Pagefile (virtual memory)",
+            category: Memory,
+            tier: Tier::TradeOff,
+            description: "Off: removes the pagefile. Microsoft advises against this even with 32 GB. Programs, and Windows, can crash when RAM runs out. Not measured to help on any PC.",
+            effect: Effect::Restart,
+            community: false,
+            actions: vec![Action::Reg {
+                path: RegPath::new(Hklm, MEMMAN, "PagingFiles"),
+                off: RegValue::MultiSz(vec![]),
+                on: Some(RegValue::MultiSz(vec![r"?:\pagefile.sys".into()])),
+            }],
+        },
+        // Disk
+        Tweak {
+            id: "ntfs_last_access",
+            name: "NTFS last-access time stamps",
+            category: Storage,
+            tier: Tier::TradeOff,
+            description: "Off: Windows stops writing a time stamp each time a file is read. Gain is near zero on an ordinary PC.",
+            effect: Effect::Restart,
+            community: false,
+            actions: vec![pref(Hklm, FILESYSTEM, "NtfsDisableLastAccessUpdate", 0x8000_0001, 0x8000_0002)],
+        },
+        Tweak {
+            id: "ntfs_8dot3",
+            name: "NTFS short (8.3) file names",
+            category: Storage,
+            tier: Tier::TradeOff,
+            description: "Off: stops creating old DOS-style short names for new files. Small gain. Existing short names are never stripped, because that can break programs.",
+            effect: Effect::Restart,
+            community: false,
+            actions: vec![pref(Hklm, FILESYSTEM, "NtfsDisable8dot3NameCreation", 1, 2)],
+        },
+        Tweak {
+            id: "ntfs_memory",
+            name: "NTFS default memory pool size",
+            category: Storage,
+            tier: Tier::TradeOff,
+            description: "Off: raises the NTFS memory pool (memoryusage 2). No measured gain, and Microsoft warns it can hurt when memory is tight, which describes this laptop.",
+            effect: Effect::Restart,
+            community: false,
+            actions: vec![pref(Hklm, FILESYSTEM, "NtfsMemoryUsage", 2, 1)],
+        },
+        // Gaming
+        Tweak {
+            id: "game_mode",
+            name: "Game Mode",
+            category: Gaming,
+            tier: Tier::TradeOff,
+            description: "Off: Windows stops favoring the game in the foreground. Tests show averages move under 2%; 1% lows went from +9% to -5% depending on the game. Only turn off if a game stutters.",
+            effect: Effect::Immediate,
+            community: true,
+            actions: vec![pref(Hkcu, GAMEBAR, "AutoGameModeEnabled", 0, 1), pref(Hkcu, GAMEBAR, "AllowAutoGameMode", 0, 1)],
+        },
+        Tweak {
+            id: "timer_resolution",
+            name: "Timer resolution limit for background apps",
+            category: Gaming,
+            tier: Tier::TradeOff,
+            description: "Off: lets every app keep the fastest system timer. UNVERIFIED: nothing measured. Microsoft says high resolution can hurt performance and block CPU power saving.",
+            effect: Effect::Restart,
+            community: true,
+            actions: vec![pol(Hklm, KERNEL, "GlobalTimerResolutionRequests", 1)],
+        },
+        Tweak {
+            id: "mmcss_reserve",
+            name: "CPU share reserved for background tasks",
+            category: Gaming,
+            tier: Tier::TradeOff,
+            description: "Off: sets SystemResponsiveness to 0 (Windows default is 20). UNVERIFIED: no source measured a gain.",
+            effect: Effect::Restart,
+            community: true,
+            actions: vec![pref(Hklm, SYSPROFILE, "SystemResponsiveness", 0, 20)],
+        },
+        Tweak {
+            id: "network_throttling",
+            name: "Network throttling while media plays",
+            category: Gaming,
+            tier: Tier::TradeOff,
+            description: "Off: sets NetworkThrottlingIndex to unlimited (Windows default is 10). UNVERIFIED: a tuning guide calls it inconsistent and sometimes harmful.",
+            effect: Effect::Restart,
+            community: true,
+            actions: vec![pref(Hklm, SYSPROFILE, "NetworkThrottlingIndex", 0xFFFF_FFFF, 10)],
+        },
+        Tweak {
+            id: "priority_separation",
+            name: "Balanced foreground / background CPU split",
+            category: Gaming,
+            tier: Tier::TradeOff,
+            description: "Off: sets Win32PrioritySeparation to 0x26 so the foreground app gets longer CPU time slices. UNVERIFIED: no source measured a gain.",
+            effect: Effect::Restart,
+            community: true,
+            actions: vec![pref(Hklm, PRIORITY, "Win32PrioritySeparation", 0x26, 2)],
+        },
+        Tweak {
+            id: "cpu_min_state",
+            name: "CPU slowing down when idle (plugged in)",
+            category: Gaming,
+            tier: Tier::TradeOff,
+            description: "Off: sets the minimum processor state to 100% when plugged in. One forum report found no effect. Costs heat and noise.",
+            effect: Effect::Immediate,
+            community: true,
+            actions: vec![Action::Power { setting: power::PROC_MIN_STATE, ac: Some(100), dc: None, on_ac: 5, on_dc: 5 }],
+        },
+        Tweak {
+            id: "cpu_epp",
+            name: "CPU favoring power saving over speed (plugged in)",
+            category: Gaming,
+            tier: Tier::TradeOff,
+            description: "Off: sets the energy preference to favor speed when plugged in. About 5-6% more sustained clock on one i5-1334U laptop; cooling and power limits matter more. Does not touch battery.",
+            effect: Effect::Immediate,
+            community: false,
+            actions: vec![Action::Power { setting: power::PERF_EPP, ac: Some(0), dc: None, on_ac: 25, on_dc: 33 }],
+        },
+        // Services
+        Tweak {
+            id: "intel_dtt",
+            name: "Intel Dynamic Tuning service",
+            category: Services,
+            tier: Tier::TradeOff,
+            description: "Off: stops Intel's power and heat manager (service esif_uf). Only shown if the service exists. UNVERIFIED: the only report is one video on a discrete Intel Arc laptop. It enforces your laptop maker's power limits.",
+            effect: Effect::Restart,
+            community: true,
+            actions: vec![Action::Service { name: "esif_uf", off: start::DISABLED, on: start::AUTO }],
+        },
     ];
 
     // ---------------------------------------------------------------- Store apps
@@ -360,6 +550,22 @@ pub fn all() -> Vec<Tweak> {
 /// What you give up by turning a TRADE-OFF or DANGEROUS switch off. Empty for safe ones.
 pub fn cost_for(id: &str) -> &'static str {
     match id {
+        "edge_memory_limit" => "Background tabs are discarded and reload when you open them.",
+        "fast_startup" => "Boot is a few seconds slower on an SSD, much slower on a hard disk.",
+        "startup_delay" => "On 8 GB, all startup apps start at once, so the first minute after sign-in can feel slower.",
+        "memory_compression" => "More disk paging and slowdowns when RAM is nearly full.",
+        "pagefile" => "Programs and Windows can crash when RAM runs out.",
+        "ntfs_last_access" => "Programs that read last-access times (some backup tools) lose that data.",
+        "ntfs_8dot3" => "A few very old installers may fail.",
+        "ntfs_memory" => "Can slow the PC down when memory is tight.",
+        "game_mode" => "Games may lose a little smoothness in 1% lows.",
+        "timer_resolution" => "More battery drain and heat; blocks CPU power saving.",
+        "mmcss_reserve" => "Background audio or downloads may stutter while you play.",
+        "network_throttling" => "May raise CPU use during media playback.",
+        "priority_separation" => "Background tasks get less CPU time.",
+        "cpu_min_state" => "The CPU never slows down when idle: more heat, fan noise and power use.",
+        "cpu_epp" => "More heat and fan noise when plugged in.",
+        "intel_dtt" => "The laptop may run hotter or louder, because your maker's power limits are no longer enforced.",
         "turbo_dc" => "Big apps open and exports run slower on battery.",
         "turbo_ac" => "Big apps open and exports run slower, even when plugged in.",
         "sysmain" => "Apps may open up to 2.7x slower after a restart.",
@@ -384,6 +590,8 @@ pub const NEVER_TOUCHED: &[(&str, &str)] = &[
     ("Plug and Play, WMI, Themes, Start menu services", "Windows becomes unstable, or Start stops working. There is no switch for these."),
     ("App Installer, VCLibs, UI.Xaml, .NET & App Runtime packages", "Other apps depend on them, so there is no switch."),
     ("Edge WebView2 Runtime", "Widgets, Teams, Outlook and many other apps need it to run. There is no switch."),
+    ("Windows Update and Defender 'off' registry hacks, DISM /ResetBase, `fsutil 8dot3name strip`", "They cannot be undone cleanly and can break updates or programs, so there is no switch."),
+    ("msconfig 'Number of processors' and RAM cleaners / standby-list clearing", "Windows already uses every core, and clearing standby memory only forces files to be re-read from disk. No gain, so there is no switch."),
     ("Stripped Windows builds (Tiny11 etc.)", "Not a setting. Updates commonly fail with error 0x800f081f."),
 ];
 
@@ -420,7 +628,7 @@ mod tests {
                             assert_ne!(*off, RegValue::Dword(100));
                         }
                     }
-                    Action::Power { .. } => {}
+                    Action::Power { .. } | Action::MemCompression => {}
                 }
             }
         }

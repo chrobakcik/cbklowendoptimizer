@@ -34,6 +34,15 @@ fn convert(v: &winreg::RegValue) -> Option<RegValue> {
             let s = String::from_utf16_lossy(&wide);
             Some(RegValue::Sz(s.trim_end_matches('\0').to_string()))
         }
+        REG_MULTI_SZ => {
+            let wide: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let items = String::from_utf16_lossy(&wide)
+                .split('\0')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect();
+            Some(RegValue::MultiSz(items))
+        }
         REG_BINARY => Some(RegValue::Binary(b)),
         _ => None,
     }
@@ -80,6 +89,20 @@ impl Backend for WindowsBackend {
         let r = match value {
             RegValue::Dword(d) => key.set_value(&path.name, d),
             RegValue::Sz(s) => key.set_value(&path.name, s),
+            RegValue::MultiSz(items) => {
+                // Each string ends in a null, and the list ends in an extra null.
+                let mut wide: Vec<u16> = Vec::new();
+                for i in items {
+                    wide.extend(i.encode_utf16());
+                    wide.push(0);
+                }
+                wide.push(0);
+                if items.is_empty() {
+                    wide.push(0);
+                }
+                let bytes: Vec<u8> = wide.iter().flat_map(|w| w.to_le_bytes()).collect();
+                key.set_raw_value(&path.name, &winreg::RegValue { bytes: bytes.into(), vtype: REG_MULTI_SZ })
+            }
             RegValue::Binary(b) => key.set_raw_value(
                 &path.name,
                 &winreg::RegValue { bytes: b.clone().into(), vtype: REG_BINARY },
@@ -179,6 +202,20 @@ impl Backend for WindowsBackend {
         }
         run("powercfg.exe", &["/setactive", "SCHEME_CURRENT"])?;
         Ok(())
+    }
+
+    fn mem_compression_get(&self) -> Option<bool> {
+        let out = powershell("(Get-MMAgent).MemoryCompression").ok()?;
+        match out.trim().to_ascii_lowercase().as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        }
+    }
+
+    fn mem_compression_set(&mut self, enabled: bool) -> Result<()> {
+        let cmd = if enabled { "Enable-MMAgent -MemoryCompression" } else { "Disable-MMAgent -MemoryCompression" };
+        powershell(cmd).map(|_| ())
     }
 
     fn run_uninstaller(&mut self, command: &str) -> Result<()> {
